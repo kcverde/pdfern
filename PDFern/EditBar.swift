@@ -1,0 +1,109 @@
+import SwiftUI
+
+struct EditBar: View {
+    @Bindable var editor: Editor
+    @FocusState private var focused: Bool
+    @State private var confirmingDiscard = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                if editor.showing {
+                    Button("Add Text", systemImage: "textformat.badge.plus", action: editor.place)
+                        .tint(editor.placing ? Color.accentColor : nil)
+                    if let target = editor.target {
+                        if case .field(let name) = target {
+                            Text(name).lineLimit(1).frame(maxWidth: 105, alignment: .trailing)
+                        }
+                        TextField("Type here", text: Binding(get: { editor.text }, set: editor.update))
+                            .textFieldStyle(.roundedBorder)
+                            .id(editor.target)
+                            .focused($focused)
+                            .task(id: editor.focus) {
+                                await Task.yield()
+                                focused = true
+                            }
+                            .onSubmit { editor.finish() }
+                            .onExitCommand { editor.finish(cancel: true) }
+                            .onKeyPress(keys: [.tab]) { press in
+                                editor.advance(press.modifiers.contains(.shift) ? -1 : 1)
+                                return .handled
+                            }
+                        if case .text = target {
+                            Button("Remove", systemImage: "trash") {
+                                editor.update("")
+                                editor.finish()
+                            }
+                            .labelStyle(.iconOnly)
+                        }
+                    } else {
+                        Text(editor.placing ? "Click the page to place text" : "Click a field or add text")
+                            .foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
+                    }
+                    if editor.target != nil {
+                        Button("Apply") { editor.finish() }
+                    }
+                    Divider().frame(height: 17)
+                }
+                Button("Undo", systemImage: "arrow.uturn.backward") { editor.undo() }
+                    .disabled(!editor.canUndo).labelStyle(.iconOnly).help("Undo edit")
+                Button("Redo", systemImage: "arrow.uturn.forward") { editor.undo(redo: true) }
+                    .disabled(!editor.canRedo).labelStyle(.iconOnly).help("Redo edit")
+                if !editor.showing { Spacer() }
+                if editor.saveFailed {
+                    Button("Retry Save") { editor.flush() }
+                }
+                Text(editor.status).font(.callout).foregroundStyle(editor.saveFailed ? Color.red : .secondary)
+                Menu {
+                    Button("Discard Working Copy…", role: .destructive) { confirmingDiscard = true }
+                        .disabled(!editor.hasDraft || editor.exporting)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton).frame(width: 32).accessibilityLabel("Working copy options")
+            }.padding(.horizontal, 16).frame(height: 42)
+            if editor.overflow {
+                Label("Text doesn’t fit. Shorten it before exporting.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).padding(.bottom, 8)
+            }
+        }
+        .confirmationDialog("Discard this working copy and its undo history?", isPresented: $confirmingDiscard)
+        {
+            Button("Discard Working Copy", role: .destructive) {
+                do { try editor.discard() } catch { editor.message = error.localizedDescription }
+            }
+        } message: {
+            Text("The original PDF and exported copies will stay on disk.")
+        }
+    }
+}
+
+struct EditTools: View {
+    @Bindable var editor: Editor
+
+    var body: some View {
+        Button(editor.showing ? "Done" : "Fill", systemImage: "pencil", action: editor.toggle)
+            .help("Fill a text field or place text on a page")
+        Menu {
+            Button("Editable PDF…") { editor.export(.editable) }
+            Button("Flattened PDF…") { editor.export(.flat) }
+            Divider()
+            Text("Editable answers can be changed. Flattening does not redact content.")
+        } label: {
+            Label("Export", systemImage: "square.and.arrow.up")
+        }
+        .fixedSize().disabled(!editor.hasDraft || editor.exporting || editor.overflow)
+        .alert(
+            "PDFern",
+            isPresented: Binding(
+                get: { editor.message != nil },
+                set: { if !$0 { editor.message = nil } })
+        ) {
+            Button("OK") { editor.message = nil }
+        } message: {
+            Text(editor.message ?? "")
+        }
+    }
+}

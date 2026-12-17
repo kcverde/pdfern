@@ -1,0 +1,147 @@
+import AppKit
+
+extension Application: NSMenuItemValidation {
+    enum Command: String, CaseIterable {
+        case find = "Find…"
+        case nextHit = "Find Next"
+        case previousHit = "Find Previous"
+        case pages = "Toggle Thumbnails"
+        case larger = "Zoom In"
+        case smaller = "Zoom Out"
+        case actual = "Actual Size"
+        case fit = "Fit Page"
+        case width = "Fit Width"
+        case next = "Next Page"
+        case previous = "Previous Page"
+        case first = "First Page"
+        case last = "Last Page"
+        case back = "Back"
+        case forward = "Forward"
+
+        var key: String {
+            switch self {
+            case .find: "f"
+            case .nextHit, .previousHit: "g"
+            case .pages: "1"
+            case .larger: "="
+            case .smaller: "-"
+            case .actual: "0"
+            case .fit: "9"
+            case .width: "8"
+            case .next: "\u{f701}"
+            case .previous: "\u{f700}"
+            case .first: "\u{f729}"
+            case .last: "\u{f72b}"
+            case .back: "["
+            case .forward: "]"
+            }
+        }
+    }
+
+    func installMenus() {
+        let bar = NSMenu()
+        NSApp.mainMenu = bar
+        func menu(_ name: String) -> NSMenu {
+            let item = NSMenuItem()
+            let menu = NSMenu(title: name)
+            bar.addItem(item)
+            item.submenu = menu
+            return menu
+        }
+        func add(_ menu: NSMenu, _ title: String, _ key: String, _ action: Selector, target: AnyObject? = nil) {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = target
+        }
+        func commands(_ menu: NSMenu, _ list: [Command]) {
+            for command in list {
+                let item = menu.addItem(
+                    withTitle: command.rawValue, action: #selector(runCommand(_:)), keyEquivalent: command.key)
+                item.target = self
+                if command == .next || command == .previous {
+                    item.keyEquivalentModifierMask = [.command, .option]
+                }
+                if command == .previousHit { item.keyEquivalentModifierMask = [.command, .shift] }
+            }
+        }
+        let app = menu("PDFern")
+        add(app, "About PDFern", "", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        app.addItem(.separator())
+        add(app, "Hide PDFern", "h", #selector(NSApplication.hide(_:)))
+        add(app, "Quit PDFern", "q", #selector(NSApplication.terminate(_:)))
+        let file = menu("File")
+        add(file, "Open PDF…", "o", #selector(choosePDF), target: self)
+        add(file, "Show Recents", "r", #selector(showRecents), target: self)
+        file.addItem(.separator())
+        add(file, "Close Window", "w", #selector(NSWindow.performClose(_:)))
+        add(file, "Export Editable PDF…", "e", #selector(exportPDF), target: self)
+        file.items.last?.keyEquivalentModifierMask = [.command, .shift]
+        let edit = menu("Edit")
+        add(edit, "Undo", "z", #selector(undo(_:)))
+        add(edit, "Redo", "z", #selector(redo(_:)))
+        edit.items.last?.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        add(edit, "Cut", "x", #selector(NSText.cut(_:)))
+        add(edit, "Copy", "c", #selector(NSText.copy(_:)))
+        add(edit, "Paste", "v", #selector(NSText.paste(_:)))
+        add(edit, "Select All", "a", #selector(NSText.selectAll(_:)))
+        edit.addItem(.separator())
+        commands(edit, [.find, .nextHit, .previousHit])
+        let view = menu("View")
+        commands(view, [.pages, .larger, .smaller, .actual, .fit, .width])
+        view.addItem(.separator())
+        add(view, "Enter Full Screen", "f", #selector(NSWindow.toggleFullScreen(_:)))
+        view.items.last?.keyEquivalentModifierMask = [.control, .command]
+        let go = menu("Go")
+        commands(go, [.back, .forward, .previous, .next, .first, .last])
+        let window = menu("Window")
+        add(window, "Minimize", "m", #selector(NSWindow.performMiniaturize(_:)))
+        add(window, "Zoom", "", #selector(NSWindow.performZoom(_:)))
+        NSApp.windowsMenu = window
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(undo(_:)) { return active?.editor?.canUndo == true }
+        if item.action == #selector(redo(_:)) { return active?.editor?.canRedo == true }
+        if item.action == #selector(exportPDF) {
+            guard let editor = active?.editor else { return false }
+            return editor.hasDraft && !editor.exporting && !editor.overflow
+        }
+        guard item.action == #selector(runCommand(_:)) else { return true }
+        guard let reader = active, let command = Command(rawValue: item.title) else { return false }
+        switch command {
+        case .nextHit, .previousHit: return !reader.hits.isEmpty
+        case .back: return reader.view.canGoBack
+        case .forward: return reader.view.canGoForward
+        case .next, .last: return reader.hasNext
+        case .previous, .first: return reader.hasPrevious
+        default: return true
+        }
+    }
+
+    @objc private func exportPDF() { active?.editor?.export(.editable) }
+
+    @objc func undo(_ sender: Any?) { active?.editor?.undo() }
+    @objc func redo(_ sender: Any?) { active?.editor?.undo(redo: true) }
+
+    @objc private func runCommand(_ item: NSMenuItem) {
+        guard let reader = active, let command = Command(rawValue: item.title) else { return }
+        switch command {
+        case .find: reader.showSearch()
+        case .nextHit: reader.step(1)
+        case .previousHit: reader.step(-1)
+        case .pages: reader.togglePages()
+        case .larger: reader.view.zoomIn(nil)
+        case .smaller: reader.view.zoomOut(nil)
+        case .actual:
+            reader.view.autoScales = false
+            reader.view.scaleFactor = 1
+        case .fit: reader.fitPage()
+        case .width: reader.fitWidth()
+        case .next: reader.view.goToNextPage(nil)
+        case .previous: reader.view.goToPreviousPage(nil)
+        case .first: reader.go(to: 1)
+        case .last: reader.go(to: reader.document.pageCount)
+        case .back: reader.view.goBack(nil)
+        case .forward: reader.view.goForward(nil)
+        }
+    }
+}

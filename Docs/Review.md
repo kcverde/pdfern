@@ -13,3 +13,17 @@ Gemini 4 Neon reviewed the specification, design, vector mark, interactive refer
 | Small-scale clarity | Center the sheet, simplify the mark at small sizes, and use a triangular warning symbol in the demo. Check the Dock rendering once the native target exists. |
 
 The HTML study illustrates one required-field application. It has a strict approval sequence for this example. The native spec governs other document types. The reviewer recommended starting with the reader milestone while retaining the compatibility and safety gates above.
+
+## Milestone 1 reader review
+
+Gemini 4 Neon reviewed the initial native reader on 17 December 2026. A live check also reproduced an empty system Recents list and misplaced keyboard focus on first Find. The reader now uses encrypted app-owned bookmarks, holds read access for the life of the reader or preview, and focuses the search field when its panel appears. Pending searches wait for the preceding find to finish. Closing discards pending work.
+
+The review also led to read-only checks on nearby pages, two-page navigation fixes, symlink handling, keyboard shortcut changes, search result highlighting and separate resource names for the icon and logo. The first native build crashed on automatic scaling because the PDF view was its own delegate. The reader now owns that delegate role. The native tests exercise opening and scaling both samples.
+
+The release was exercised on an Apple silicon Mac running macOS 27.2.1, including opening through Launch Services and ⌘O, first Find, cycling results, thumbnails, Fit Page, quitting and reopening the scan from Recents. PDFKit found two instances of “Northbank” on the scan on this system. This does not establish OCR coverage across devices. The oldest target OS, Intel hardware, physical drag-and-drop, cold-start p95 and 300-page mixed-file performance still need verification.
+
+## Milestone 2 working-copy review
+
+Gemini 4 Neon reviewed the working copy and export code. Changes following review included handling an empty draft directory during key creation, preserving edits when the external PDF changes, recovering from a failed save without trapping the user at quit, checking printable widgets and rejecting unsupported rotations before editing. The generated-output correction now handles free entries, nonzero generations and alternate line endings in classic cross-reference tables.
+
+Native tests cover editing, undo and redo across reopen, a hosted PDF window, source identity, save failure, discarded drafts, lost sources and both exports. Automated desktop interaction was unavailable for the final release, so the Save panel, keyboard focus and complete installed-app workflow still need a manual check. Other open checks include older macOS releases, complex forms, Unicode font coverage and external volumes.

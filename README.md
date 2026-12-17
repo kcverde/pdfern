@@ -2,20 +2,43 @@
 
 # PDFern
 
-A native PDF reader, editor and form assistant for Mac. Open a file immediately. Fill it from personal notes and reference documents, review uncertain answers, then save a separate copy.
+A native, offline PDF reader and form editor for Mac. Fill in a document, close it mid-edit and come back later. Export a separate copy while keeping the original intact.
 
-**Status** — design and feasibility. This repository contains an interactive prototype, specifications, design assets, two real PDF fixtures and two Swift experiments. The native app, provider connections and production redaction verifier have yet to be built.
+**Milestone 2 · Working copies** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
-## Start here
+Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. PDFKit can recognize some scanned text on supported Macs. Dedicated OCR and profile assistance are later milestones. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
-1. Read the [product specification](Docs/Product.md) and [design brief](Design/Style.md).
-2. Open the [interactive prototype](Reference/PDFern.html) locally. Click **Review 2 fields**, compare the addresses, enter a fictional plate and accept the answers. Approve a sample signature and preview export. For freeform input, click the profile and try “My plate is ABC 123.”
-3. Review the [engineering plan and measured limitations](Docs/Engineering.md) and [Gemini Neon review decisions](Docs/Review.md).
-4. Build the first native reader milestone using both [the interactive form](Reference/Northbank-Form.pdf) and [the image-only scan](Reference/Northbank-Scan.pdf). The goal is first-page display before OCR, responsive search and a quick return through Recents.
+## Build and install
 
-The prototype runs locally without a server or API key. It uses fictional profiles and simulated suggestions. It recognizes only email and plate edits in the sample notes. It does not open arbitrary PDFs, produce signatures or write completed documents. Reload to reset.
+Open [PDFern.xcodeproj](PDFern.xcodeproj) in Xcode and run the PDFern scheme, or use these commands from the repository root with full Xcode selected. The project targets macOS 14 or newer and uses the Swift 6.2 or newer compiler. No external runtime packages or API keys are needed.
 
-## Run locally
+```sh
+xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
+./Scripts/build-reader.sh
+open release/PDFern-0.2.0.dmg
+```
+
+Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
+
+### Try a working copy
+
+1. Open [the interactive form](Reference/Northbank-Form.pdf). Click Full name and type a fictional answer in the edit bar. Press Return to finish or Escape to cancel.
+2. Choose **Add Text**, click a blank area and enter some text. Click the text again to change or remove it. Try the Undo and Redo arrows.
+3. Close and reopen the same PDF. The answers and undo history should return. Use the ellipsis menu to discard the local working copy. Clearing Recents leaves saved work intact.
+4. Choose **Export** and pick a new filename. Editable PDF keeps compatible fields and text annotations. Flattened PDF paints them into the pages. Flattening does not redact sensitive content.
+5. On [the image-only scan](Reference/Northbank-Scan.pdf), choose **Fill** and click a spot on the page. Manual placement works without OCR.
+
+This version edits ordinary, printable single-line text fields and adds single-line text annotations on unrotated pages. Encrypted files, detected signatures, XFA and rotated documents are excluded from editing. Other form controls and existing annotations are outside the editor’s scope. Export can refuse a file if its structure or content cannot be verified. Keep the original in place. Moving or renaming it can prevent automatic draft lookup.
+
+Recents stores up to 20 read-only security-scoped bookmarks in an encrypted file under the app’s Application Support folder. The key stays in the Mac keychain. A differently signed build may require renewed Keychain access. Page previews are generated in memory and skipped for encrypted files. If a bookmark is stale, locate the source again with Open PDF.
+
+See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Milestone 3 covers OCR and scanned forms.
+
+## Checking exports
+
+Run `./Scripts/check-working-copy.sh` with Xcode, Python 3, qpdf and Poppler installed. It exercises both export types against both fictional fixtures and leaves the results and renderings under `.build/`.
+
+## Prototype and experiments
 
 Open the design reference in your browser from the repository root.
 

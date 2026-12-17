@@ -1,0 +1,224 @@
+import PDFKit
+import SwiftUI
+
+struct ReaderScreen: View {
+    @Bindable var reader: Reader
+    let recents: () -> Void
+    let choose: () -> Void
+    @State private var number = ""
+    @FocusState private var editingPage: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            controls
+            if let editor = reader.editor, editor.showing || editor.hasDraft {
+                EditBar(editor: editor)
+            }
+            Divider()
+            HStack(spacing: 0) {
+                if let panel = reader.panel {
+                    if panel == .pages {
+                        Thumbnails(view: reader.view).frame(width: 174)
+                    } else {
+                        SearchPanel(reader: reader).frame(width: 258)
+                    }
+                    Divider()
+                }
+                PageCanvas(view: reader.view)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .layoutPriority(-1)
+            }
+        }
+        .onChange(of: reader.pageNumber, initial: true) { number = String(reader.pageNumber) }
+        .onChange(of: editingPage) { if !editingPage { number = String(reader.pageNumber) } }
+    }
+
+    private func tool(
+        _ name: String, _ symbol: String, active: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).frame(width: 23, height: 23)
+                .foregroundStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                .background(
+                    active ? Color.accentColor.opacity(0.13) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5))
+        }.buttonStyle(.borderless).accessibilityLabel(name).help(name)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            tool("Recent Documents", "clock", action: recents)
+            tool("Open PDF (⌘O)", "folder", action: choose)
+            Divider().frame(height: 18)
+            tool("Thumbnails (⌘1)", "sidebar.left", active: reader.panel == .pages, action: reader.togglePages)
+            Spacer()
+            tool("Previous Page", "chevron.up") { reader.view.goToPreviousPage(nil) }
+                .disabled(!reader.hasPrevious)
+            TextField("Page", text: $number)
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.center)
+                .frame(width: 56).focused($editingPage).accessibilityLabel("Page number")
+                .onExitCommand {
+                    editingPage = false
+                    number = String(reader.pageNumber)
+                    reader.view.window?.makeFirstResponder(reader.view)
+                }
+                .onSubmit {
+                    if let target = Int(number.trimmingCharacters(in: .whitespaces)) { reader.go(to: target) }
+                    number = String(reader.pageNumber)
+                    editingPage = false
+                    reader.view.window?.makeFirstResponder(reader.view)
+                }
+            Text("of \(reader.document.pageCount)").foregroundStyle(.secondary).monospacedDigit()
+            tool("Next Page", "chevron.down") { reader.view.goToNextPage(nil) }
+                .disabled(!reader.hasNext)
+            Divider().frame(height: 18).padding(.horizontal, 4)
+            tool("Zoom Out", "minus.magnifyingglass") { reader.view.zoomOut(nil) }
+            Menu {
+                Button("Fit Page") { reader.fitPage() }
+                Button("Fit Width", action: reader.fitWidth)
+                Divider()
+                ForEach([50, 75, 100, 125, 150, 200, 400], id: \.self) { size in
+                    Button("\(size)%") {
+                        reader.view.autoScales = false
+                        reader.view.scaleFactor = CGFloat(size) / 100
+                    }
+                }
+            } label: {
+                Text("\(reader.zoom)%").monospacedDigit()
+            }
+            .menuStyle(.borderlessButton).frame(width: 64).help("Zoom")
+            tool("Zoom In", "plus.magnifyingglass") { reader.view.zoomIn(nil) }
+            Spacer()
+            Menu {
+                Picker("Page Layout", selection: $reader.mode) {
+                    Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
+                    Text("Single Page").tag(PDFDisplayMode.singlePage)
+                    Text("Facing Pages").tag(PDFDisplayMode.twoUp)
+                    Text("Facing Continuous").tag(PDFDisplayMode.twoUpContinuous)
+                }
+            } label: {
+                Image(systemName: "rectangle.split.2x1")
+            }
+            .menuStyle(.borderlessButton).frame(width: 36).accessibilityLabel("Page layout").help("Page layout")
+            tool("Find (⌘F)", "magnifyingglass", active: reader.panel == .search, action: reader.showSearch)
+            if let editor = reader.editor {
+                EditTools(editor: editor)
+            } else {
+                Text("Read Only").font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(.horizontal, 14).frame(height: 46)
+    }
+}
+
+private struct PageCanvas: NSViewRepresentable {
+    let view: PDFView
+    func makeNSView(context: Context) -> PDFView { view }
+    func updateNSView(_ nsView: PDFView, context: Context) {}
+}
+
+private struct Thumbnails: NSViewRepresentable {
+    let view: PDFView
+    func makeNSView(context: Context) -> PDFThumbnailView {
+        let sidebar = PDFThumbnailView()
+        sidebar.thumbnailSize = NSSize(width: 124, height: 146)
+        sidebar.maximumNumberOfColumns = 1
+        sidebar.allowsDragging = false
+        sidebar.pdfView = view
+        return sidebar
+    }
+    func updateNSView(_ nsView: PDFThumbnailView, context: Context) {}
+    static func dismantleNSView(_ nsView: PDFThumbnailView, coordinator: ()) { nsView.pdfView = nil }
+}
+
+private struct SearchPanel: View {
+    @Bindable var reader: Reader
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                TextField("Find in document", text: $reader.query).textFieldStyle(.roundedBorder)
+                    .focused($focused)
+                    .onSubmit { reader.step(1) }
+                    .task(id: reader.focusSearch) {
+                        await Task.yield()
+                        if !Task.isCancelled { focused = true }
+                    }
+                Button("Done", action: dismiss).buttonStyle(.borderless)
+            }.padding(12)
+            if !reader.searchText.isEmpty {
+                HStack {
+                    if reader.searching {
+                        ProgressView().controlSize(.small)
+                        Text(
+                            "\(reader.hits.count) found · \(max(0, reader.document.pageCount - reader.pagesSearched)) left"
+                        )
+                    } else if let selected = reader.selected {
+                        Text("\(selected + 1) of \(reader.hits.count)")
+                    } else {
+                        Text("No matches")
+                    }
+                    Spacer()
+                    Button("Previous Match", systemImage: "chevron.up") { reader.step(-1) }.disabled(
+                        reader.hits.isEmpty)
+                    Button("Next Match", systemImage: "chevron.down") { reader.step(1) }.disabled(
+                        reader.hits.isEmpty)
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).font(.callout)
+                .padding(.horizontal, 14).padding(.bottom, 10)
+            }
+            Divider()
+            if !reader.document.allowsCopying {
+                Text("This PDF restricts copying. Search previews are hidden.").font(.callout).padding()
+            }
+            if reader.hits.isEmpty {
+                Text("Search looks for embedded text. Image-only scans need text recognition.")
+                    .foregroundStyle(.secondary).font(.callout).padding()
+                Spacer()
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(reader.hits) { hit in
+                                Button {
+                                    reader.select(hit.id)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text("Page \(hit.page)").fontWeight(.semibold)
+                                        if !hit.snippet.isEmpty {
+                                            Text(highlight(hit.snippet)).lineLimit(3).font(.callout)
+                                        }
+                                    }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(
+                                            reader.selected == hit.id
+                                                ? Color.accentColor.opacity(0.16) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 7)
+                                        )
+                                        .contentShape(Rectangle())
+                                }.buttonStyle(.plain).id(hit.id)
+                            }
+                        }.padding(8)
+                    }
+                    .onChange(of: reader.selected) {
+                        if let selected = reader.selected { proxy.scrollTo(selected) }
+                    }
+                }
+            }
+        }.onExitCommand(perform: dismiss)
+    }
+
+    private func highlight(_ snippet: String) -> AttributedString {
+        var text = AttributedString(snippet)
+        if let match = text.range(of: reader.searchText, options: .caseInsensitive) {
+            text[match].backgroundColor = Color.yellow.opacity(0.45)
+        }
+        return text
+    }
+
+    private func dismiss() {
+        reader.query = ""
+        reader.panel = nil
+        reader.view.window?.makeFirstResponder(reader.view)
+    }
+}
