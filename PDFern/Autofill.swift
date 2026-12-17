@@ -9,6 +9,11 @@ enum Attribute: String, Codable, CaseIterable {
     case city = "City"
     case region = "State and ZIP"
     case plate = "License plate"
+    case postal = "Postal code"
+    case country = "Country"
+    case given = "First name"
+    case family = "Last name"
+    case state = "State or province"
 
     init?(label: String) {
         guard !label.contains(where: \.isNumber) else { return nil }
@@ -24,6 +29,11 @@ enum Attribute: String, Codable, CaseIterable {
         case "street", "streetaddress", "address", "addressline", "direccion": self = .street
         case "city", "ciudad": self = .city
         case "statezip", "stateandzip", "stateandzipcode", "statezipcode": self = .region
+        case "postalcode", "postcode", "zip", "zipcode", "codigopostal": self = .postal
+        case "country", "pais": self = .country
+        case "firstname", "givenname", "forename": self = .given
+        case "lastname", "familyname", "surname", "apellidos", "apellido": self = .family
+        case "state", "province", "provincia", "stateorprovince": self = .state
         case "plate", "licenseplate", "licenceplate", "matricula": self = .plate
         default: return nil
         }
@@ -37,6 +47,8 @@ struct Evidence: Codable, Equatable, Identifiable {
     let excerpt: String
     let uncertain: Bool
     let temporary: Bool
+    var model: String?
+    var contextual: Bool?
 }
 
 struct ReviewItem: Identifiable, Codable, Equatable {
@@ -53,6 +65,20 @@ struct ReviewItem: Identifiable, Codable, Equatable {
     var manual = false
     var chosen: UUID?
     var fromTemporary = false
+    var dateFormat: String?
+    var reviewOnly: Bool?
+
+    var previewValue: String? {
+        guard !confirmed, !skipped, !manual, reviewOnly != true, let first = candidates.first else {
+            return nil
+        }
+        if attribute == .region && !first.value.contains(where: \.isLetter) { return nil }
+        if state == .ready { return first.value }
+        guard candidates.allSatisfy({ $0.value.caseInsensitiveCompare(first.value) == .orderedSame }) else {
+            return nil
+        }
+        return first.value
+    }
 
     enum State: String {
         case ready = "Ready"
@@ -96,17 +122,19 @@ struct Review: Equatable, Codable {
     let revision: UUID
     let name: String
     var items: [ReviewItem]
+    var engine: String?
     var pending: [ReviewItem] { items.filter { !$0.confirmed && !$0.skipped } }
     var exceptions: [ReviewItem] { pending.filter { $0.state != .ready } }
     var ready: [ReviewItem] { pending.filter { $0.state == .ready } }
 
     // Only explicitly accepted answers may survive a session-only source.
-    enum CodingKeys: String, CodingKey { case profileID, revision, name, items }
+    enum CodingKeys: String, CodingKey { case profileID, revision, name, items, engine }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(profileID, forKey: .profileID)
         try c.encode(revision, forKey: .revision)
         try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(engine, forKey: .engine)
         let persistent = items.map { item in
             var saved = item
             if saved.candidates.contains(where: \.temporary) && !saved.confirmed {
@@ -126,7 +154,23 @@ struct Review: Equatable, Codable {
 enum LocalFacts {
     typealias Facts = [Attribute: [Evidence]]
 
+    static func needsContext(_ line: String) -> Bool {
+        line.range(
+            of: #"(?i)\b(previous|old|former|expired|other|spouse|partner|child|parent|emergency|guarantor)\b"#,
+            options: .regularExpression) != nil
+    }
+
     private static let patterns: [(Attribute, String)] = [
+        (.name, #"(?i)^([\p{L}’' -]+?)(?:,?\s+born\b)"#),
+        (
+            .birth,
+            #"(?i)\b(?:born(?: on)?|date of birth|dob|birthdate|nac[ií](?: el)?)\s*[:=]?\s*((?:[\p{L}]+\.?\s+\d{1,2},?|\d{1,2}\s+(?:de\s+)?[\p{L}]+\.?)\s+(?:de\s+)?\d{4})\b"#
+        ),
+        (
+            .postal,
+            #"(?i)\b(?:postal code|post ?code|zip(?: code)?|c[oó]digo postal)\s*[:=]\s*([\p{L}0-9 -]{3,12})$"#
+        ),
+
         (.name, #"(?i)(?:^|\b)(?:i['’]m|my name is|full\s*name\s*[:=]|name\s*:|nombre\s*:)\s*([^,;.\n]+)"#),
         (
             .birth,
@@ -139,7 +183,7 @@ enum LocalFacts {
         ),
         (
             .street,
-            #"(?i)(?:^|\b)(?:live at|moved to|previous address was|street(?: address)?\s*[:=]|address\s*[:=]|direcci[oó]n\s*:)\s*([^,;.\n]+?)(?=\s+last\b|[,;.\n]|$)"#
+            #"(?i)(?:^|\b)(?:live (?:at|on)|vivo en|moved to|previous address was|street(?: address)?\s*[:=]|address\s*[:=]|direcci[oó]n\s*:)\s*([^,;.\n]+?)(?=\s+last\b|[,;.\n]|$)"#
         ),
         (.city, #"(?i)\b(?:city|ciudad)\s*[:=]\s*([^,;.\n]+)"#),
         (.region, #"(?i)\b(?:state\s*(?:and\s*)?zip(?: code)?\s*[:=]\s*|,\s*)([a-z]{2}\s+\d{5}(?:-\d{4})?)\b"#),
@@ -159,12 +203,14 @@ enum LocalFacts {
         for (number, raw) in text.components(separatedBy: .newlines).enumerated() {
             let line = raw.trimmingCharacters(in: .whitespaces)
             let range = NSRange(line.startIndex..., in: line)
+            let sensitiveContext = needsContext(line)
             func append(_ key: Attribute, _ value: String, _ excerpt: String, check: Bool = false) {
                 let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleaned.isEmpty else { return }
                 let candidate = Evidence(
                     value: cleaned, source: "\(source) · line \(number+1)", excerpt: excerpt,
-                    uncertain: uncertain || check, temporary: temporary)
+                    uncertain: uncertain || check || sensitiveContext, temporary: temporary,
+                    contextual: sensitiveContext)
                 facts[key, default: []].append(candidate)
             }
             for (key, regex) in rules {
@@ -173,11 +219,7 @@ enum LocalFacts {
                         let full = Range(match.range, in: line)
                     else { continue }
                     let value = String(line[capture])
-                    var check =
-                        line.range(
-                            of:
-                                #"(?i)\b(previous|old|former|expired|other|spouse|partner|child|parent|emergency|guarantor)\b"#,
-                            options: .regularExpression) != nil
+                    var check = sensitiveContext
                     if key == .name
                         && (value.split(separator: " ").count > 5 || value.contains(where: \.isNumber))
                     {
@@ -196,6 +238,31 @@ enum LocalFacts {
                             calendar: Calendar(identifier: .gregorian), year: parts[2], month: parts[0],
                             day: parts[1])
                         check = !date.isValidDate || parts[2] > Calendar.current.component(.year, from: Date())
+                    }
+                    if key == .name {
+                        let lower = value.lowercased()
+                        if ["i was", "i am", "i", "was", "he was", "she was"].contains(lower)
+                            || lower.hasPrefix("i’m ") || lower.hasPrefix("i'm ")
+                            || lower.hasPrefix("my name is ") || lower.hasPrefix("i am ")
+                            || lower.hasPrefix("i was ")
+                            || lower.hasPrefix("he was ") || lower.hasPrefix("she was ")
+                        {
+                            continue
+                        }
+                        if String(line[full]).lowercased().hasSuffix("born") { check = true }
+                    }
+                    if key == .street {
+                        // Preserve apartment details when a postal code precedes the locality.
+                        let address = String(line[capture.lowerBound...])
+                        if let match = address.firstMatch(of: #/^(.+),\s*(\d{4,6})\s+([\p{L}][\p{L} .’'-]*)$/#)
+                        {
+                            append(.street, String(match.1), address, check: true)
+                            append(.postal, String(match.2), address, check: true)
+                            append(
+                                .city, String(match.3).trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+                                address, check: true)
+                            continue
+                        }
                     }
                     append(key, value, String(line[full]), check: check)
                     if key == .street {
@@ -231,6 +298,13 @@ enum LocalFacts {
         -> Facts
     {
         var facts = extract(profile.notes, source: "Profile notes")
+        if facts[.name] == nil, profile.name.split(whereSeparator: \.isWhitespace).count >= 2 {
+            facts[.name] = [
+                Evidence(
+                    value: profile.name, source: "Profile name", excerpt: profile.name, uncertain: true,
+                    temporary: false)
+            ]
+        }
         func merge(_ extra: Facts) { facts.merge(extra, uniquingKeysWith: +) }
         for file in references + session {
             let temporary = session.contains { $0.id == file.id }

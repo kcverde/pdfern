@@ -15,6 +15,11 @@ struct BlankField: Codable, Equatable, Identifiable {
         case city = "City"
         case region = "State and ZIP"
         case plate = "License plate"
+        case postal = "Postal code"
+        case country = "Country"
+        case given = "First name"
+        case family = "Last name"
+        case state = "State or province"
 
         static func inferred(from label: String) -> Self {
             let lower = label.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
@@ -22,6 +27,15 @@ struct BlankField: Codable, Equatable, Identifiable {
             if lower.contains("license plate") || lower.contains("matricula") { return .plate }
             if lower == "city" || lower == "ciudad" { return .city }
             if lower.contains("state") && lower.contains("zip") { return .region }
+            if ["postal code", "postcode", "zip", "zip code", "codigo postal"].contains(lower) {
+                return .postal
+            }
+            if ["country", "pais"].contains(lower) { return .country }
+            if ["first name", "given name"].contains(lower) { return .given }
+            if ["last name", "surname", "family name", "apellido", "apellidos"].contains(lower) {
+                return .family
+            }
+            if ["state", "province", "provincia"].contains(lower) { return .state }
             if lower.contains("email") || lower.contains("correo") { return .email }
             if lower.contains("phone") || lower.contains("telefono") { return .phone }
             if lower.contains("address") || lower.contains("direccion") { return .address }
