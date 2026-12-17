@@ -146,6 +146,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 window.makeKeyAndOrderFront(nil)
                 window.makeFirstResponder(reader.view)
                 reader.editor?.restoreViewport()
+                reader.startScanning(frozen: saved?.1)
                 gallery?.close()
                 recordRecent(url)
             } catch {

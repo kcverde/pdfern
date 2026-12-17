@@ -8,7 +8,7 @@ enum ExportKind: String, CaseIterable {
 }
 
 enum Form {
-    static func supported(_ pdf: PDFDocument) throws {
+    static func supported(_ pdf: PDFDocument, allowRotation: Bool = false) throws {
         guard !pdf.isEncrypted, pdf.allowsDocumentChanges, pdf.allowsFormFieldEntry,
             let catalog = pdf.documentRef?.catalog
         else { throw CopyError.protected }
@@ -23,7 +23,9 @@ enum Form {
             }
         }
         for index in 0..<pdf.pageCount {
-            guard let page = pdf.page(at: index), page.rotation == 0 else { throw CopyError.incompatible }
+            guard let page = pdf.page(at: index), allowRotation || page.rotation == 0 else {
+                throw CopyError.incompatible
+            }
             for widget in page.annotations where widget.type == "Widget" {
                 if widget.widgetFieldType.rawValue == "Sig" || widget.widgetFieldType.rawValue == "/Sig" {
                     throw CopyError.protected
@@ -194,6 +196,12 @@ struct ExportJob {
     }
 
     func write(to url: URL, original: URL) throws {
+        try PDFDestinationWriter.write(to: url, original: original, render: render)
+    }
+}
+
+enum PDFDestinationWriter {
+    static func write(to url: URL, original: URL, render: () throws -> Data) throws {
         guard url.isFileURL,
             url.resolvingSymlinksInPath().standardizedFileURL
                 != original.resolvingSymlinksInPath().standardizedFileURL,

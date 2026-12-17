@@ -5,6 +5,8 @@ import PDFKit
 // Only navigation inside the open document is supported in the reader.
 final class ReadingView: PDFView {
     var onPageClick: ((PDFPage, CGPoint) -> Bool)?
+    var onFieldDrag: ((PDFPage, CGPoint, CGPoint, Bool) -> Void)?
+    private var down: (page: PDFPage, point: CGPoint)?
     private var monitor: Any?
 
     override func viewDidMoveToWindow() {
@@ -14,14 +16,24 @@ final class ReadingView: PDFView {
             self.monitor = nil
         }
         guard window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
+        { [weak self] event in
             guard let self, event.window === self.window, self.onPageClick != nil else { return event }
             let point = self.convert(event.locationInWindow, from: nil)
+            if event.type != .leftMouseDown {
+                guard let down = self.down else { return event }
+                let end = event.type == .leftMouseUp
+                if end { self.down = nil }
+                self.onFieldDrag?(down.page, down.point, self.convert(point, to: down.page), end)
+                return nil
+            }
+            self.down = nil
             guard let hit = self.window?.contentView?.hitTest(event.locationInWindow),
                 let documentView = self.documentView, hit == documentView || hit.isDescendant(of: documentView),
                 self.visibleRect.contains(point), let page = self.page(for: point, nearest: false),
                 self.onPageClick?(page, self.convert(point, to: page)) == true
             else { return event }
+            self.down = (page, self.convert(point, to: page))
             return nil
         }
     }
@@ -50,13 +62,24 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     func pdfViewOpenPDF(_ sender: PDFView, forRemoteGoToAction action: PDFActionRemoteGoTo) {}
     func pdfViewWillClick(onLink sender: PDFView, with url: URL) {}
 
-    enum Panel { case pages, search }
+    enum Panel { case pages, search, scan }
     private var access: FileAccess?
     let url: URL
     let document: PDFDocument
     let view = ReadingView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
     var editor: Editor?
-    var panel: Panel?
+    var scans: ScanIndex?
+    private var recognitionMark: PDFAnnotation?
+    private var indexedHits = Set<Int>()
+
+    var panel: Panel? {
+        didSet {
+            if oldValue == .scan && panel != .scan {
+                editor?.leaveFieldTools()
+                clearRecognitionMark()
+            }
+        }
+    }
     var focusSearch = 0
     private(set) var hasNext = false
     private(set) var hasPrevious = false
@@ -73,7 +96,8 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     struct Hit: Identifiable {
         let id: Int
         let page: Int
-        let selection: PDFSelection
+        let selection: PDFSelection?
+        let bounds: CGRect
         let snippet: String
     }
     var query = "" {
@@ -84,6 +108,10 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private(set) var hits: [Hit] = []
     private(set) var selected: Int?
+    var selectedHitID: Int? {
+        guard let selected, hits.indices.contains(selected) else { return nil }
+        return hits[selected].id
+    }
     private(set) var searching = false
     private(set) var pagesSearched = 0
     @ObservationIgnored private var debounce: Task<Void, Never>?
@@ -117,8 +145,32 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         syncViewport()
     }
 
+    func startScanning(frozen: Data?) {
+        guard document.allowsCopying, !document.isEncrypted else { return }
+        let index = ScanIndex(url: url, frozen: frozen, count: document.pageCount)
+        scans = index
+        index.visible = pageNumber - 1
+        editor?.scans = index
+        index.onUpdate = { [weak self] page in
+            guard let self else { return }
+            if !self.searching { self.appendRecognizedHits(page) }
+            if self.pageNumber == page + 1 { self.editor?.showGuides(page) }
+        }
+        index.start(language: .automatic)
+    }
+
+    func setLanguage(_ language: ScanLanguage) {
+        scans?.start(language: language)
+        editor?.showGuides(pageNumber - 1)
+        if !searchText.isEmpty { scheduleSearch() }
+    }
+
     func close() {
+        scans?.cancel()
+        clearRecognitionMark()
+        editor?.clearGuides()
         view.onPageClick = nil
+        view.onFieldDrag = nil
         debounce?.cancel()
         acceptingHits = false
         pendingQuery = nil
@@ -143,6 +195,10 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         if let page = view.currentPage {
             let index = document.index(for: page)
             if index < document.pageCount { pageNumber = index + 1 }
+        }
+        if scans?.visible != pageNumber - 1, let scans {
+            scans.visible = pageNumber - 1
+            editor?.showGuides(scans.visible)
         }
         hasNext = view.canGoToNextPage
         hasPrevious = view.canGoToPreviousPage
@@ -191,6 +247,12 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         focusSearch += 1
     }
 
+    func toggleScan() {
+        guard scans != nil else { return }
+        if panel == .search { query = "" }
+        panel = panel == .scan ? nil : .scan
+    }
+
     func togglePages() {
         if panel == .search { query = "" }
         panel = panel == .pages ? nil : .pages
@@ -200,9 +262,61 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         guard hits.indices.contains(index) else { return }
         selected = index
         let hit = hits[index]
-        view.highlightedSelections = [hit.selection]
-        view.setCurrentSelection(hit.selection, animate: false)
-        view.go(to: hit.selection)
+        clearRecognitionMark()
+        if let selection = hit.selection {
+            view.highlightedSelections = [selection]
+            view.setCurrentSelection(selection, animate: false)
+            view.go(to: selection)
+        } else {
+            reveal(page: hit.page - 1, bounds: hit.bounds)
+        }
+    }
+
+    func clearRecognitionMark() {
+        if let recognitionMark, let page = recognitionMark.page {
+            page.removeAnnotation(recognitionMark)
+            view.annotationsChanged(on: page)
+        }
+        recognitionMark = nil
+    }
+
+    func reveal(page index: Int, bounds: CGRect) {
+        guard let page = document.page(at: index) else { return }
+        clearRecognitionMark()
+        view.highlightedSelections = nil
+        view.clearSelection()
+        let mark = PDFAnnotation(bounds: bounds, forType: .square, withProperties: nil)
+        mark.interiorColor = NSColor.systemYellow.withAlphaComponent(0.35)
+        mark.color = .clear
+        mark.shouldPrint = false
+        page.addAnnotation(mark)
+        recognitionMark = mark
+        view.annotationsChanged(on: page)
+        view.go(to: bounds, on: page)
+    }
+
+    private func appendRecognizedHits(_ index: Int) {
+        guard !searchText.isEmpty, let scan = scans?.pages[index],
+            indexedHits.insert(index).inserted
+        else { return }
+        let total = hits.count
+        let native = hits.filter { $0.page == index + 1 && $0.selection != nil }
+        for line in scan.lines {
+            for match in line.matches(searchText) {
+                let box = scan.pageRect(match)
+                guard !native.contains(where: { $0.bounds.intersects(box) }) else { continue }
+                hits.append(
+                    Hit(id: hits.count, page: index + 1, selection: nil, bounds: box, snippet: line.text))
+            }
+        }
+        guard total != hits.count else { return }
+        let currentID = selected.map { hits[$0].id }
+        hits.sort { a, b in
+            if a.page != b.page { return a.page < b.page }
+            if a.bounds.midY != b.bounds.midY { return a.bounds.midY > b.bounds.midY }
+            return a.bounds.minX < b.bounds.minX
+        }
+        if let currentID { selected = hits.firstIndex { $0.id == currentID } } else { select(0) }
     }
 
     func step(_ delta: Int) {
@@ -217,6 +331,8 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         acceptingHits = false
         if document.isFinding { document.cancelFindString() }
         hits.removeAll()
+        clearRecognitionMark()
+        indexedHits.removeAll()
         pagesSearched = 0
         selected = nil
         view.highlightedSelections = nil
@@ -238,7 +354,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         self.pendingQuery = nil
         inFlight = true
         acceptingHits = true
-        document.beginFindString(pendingQuery, withOptions: .caseInsensitive)
+        document.beginFindString(pendingQuery, withOptions: [.caseInsensitive, .diacriticInsensitive])
     }
 
     func didMatchString(_ instance: PDFSelection) {
@@ -252,7 +368,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         hits.append(
             Hit(
                 id: hits.count, page: document.index(for: page) + 1,
-                selection: instance, snippet: snippet))
+                selection: instance, bounds: instance.bounds(for: page), snippet: snippet))
         if selected == nil { select(0) }
     }
 
@@ -262,7 +378,10 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
 
     func documentDidEndDocumentFind(_ notification: Notification) {
         inFlight = false
-        if acceptingHits { searching = false }
+        if acceptingHits {
+            searching = false
+            if let scans { for index in scans.pages.keys.sorted() { appendRecognizedHits(index) } }
+        }
         acceptingHits = false
         Task { [weak self] in self?.startPendingSearch() }
     }
