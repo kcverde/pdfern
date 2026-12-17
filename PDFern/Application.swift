@@ -13,10 +13,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         withExtendedLifetime(delegate) { app.run() }
     }
 
-    private var windows: [NSWindow: Reader] = [:]
+    private var windows: [NSWindow: ReadingWindow] = [:]
     private var gallery: NSWindow?
     private let history = RecentStore()
-    var active: Reader? { NSApp.mainWindow.flatMap { windows[$0] } }
+    var current: ReadingWindow? { NSApp.mainWindow.flatMap { windows[$0] } }
+    var active: Reader? { current?.active }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         installMenus()
@@ -79,13 +80,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func open(_ urls: [URL]) {
         for url in urls {
             do {
-                if let existing = windows.first(where: {
-                    $0.value.url.resolvingSymlinksInPath().standardizedFileURL
-                        == url.resolvingSymlinksInPath().standardizedFileURL
-                }) {
-                    existing.key.makeKeyAndOrderFront(nil)
+                if let existing = workspaceFor(url) {
+                    existing.0.makeKeyAndOrderFront(nil)
+                    existing.1.activate(existing.2)
                     gallery?.close()
-                    recordRecent(existing.value.url)
+                    recordRecent(url)
                     continue
                 }
                 let access = FileAccess(url)
@@ -138,11 +137,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     window.cascadeTopLeft(from: NSPoint(x: origin.minX, y: origin.maxY))
                 }
                 if !detached { window.representedURL = url } else { window.title += " — Saved Version" }
-                windows[window] = reader
-                window.contentView = NSHostingView(
-                    rootView: DropZone(open: open) {
-                        ReaderScreen(reader: reader, recents: self.showRecents, choose: self.choosePDF)
-                    })
+                install(reader, in: window)
                 window.makeKeyAndOrderFront(nil)
                 window.makeFirstResponder(reader.view)
                 reader.editor?.restoreViewport()
@@ -157,6 +152,68 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         if windows.isEmpty && gallery == nil { showRecents() }
+    }
+
+    private func workspaceFor(_ url: URL) -> (NSWindow, ReadingWindow, Reader)? {
+        for (window, workspace) in windows {
+            if let reader = workspace.available.first(where: {
+                $0.url.resolvingSymlinksInPath().standardizedFileURL
+                    == url.resolvingSymlinksInPath().standardizedFileURL
+            }) {
+                return (window, workspace, reader)
+            }
+        }
+        return nil
+    }
+
+    private func install(_ reader: Reader, in window: NSWindow) {
+        let workspace = ReadingWindow(reader)
+        windows[window] = workspace
+        workspace.changed = { [weak window] active in
+            window?.title = active.url.lastPathComponent
+            window?.representedURL = active.url
+        }
+        workspace.split = { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.compare(in: window)
+        }
+        workspace.separate = { [weak self, weak workspace] in
+            guard let self, let workspace, let second = workspace.secondary else { return }
+            workspace.detach()
+            let other = self.makeWindow(title: second.url.lastPathComponent)
+            if second.editor?.detached != true { other.representedURL = second.url }
+            self.install(second, in: other)
+            other.makeKeyAndOrderFront(nil)
+        }
+        window.contentView = NSHostingView(
+            rootView: DropZone(open: open) {
+                ReaderScreen(
+                    reader: workspace.active, recents: self.showRecents, choose: self.choosePDF,
+                    workspace: workspace)
+            })
+    }
+
+    private func compare(in window: NSWindow) {
+        guard let workspace = windows[window], workspace.secondary == nil, window.attachedSheet == nil,
+            workspace.primary.editor?.exporting != true
+        else { return }
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.pdf]
+        picker.prompt = "Open Beside"
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        if workspaceFor(url) == nil { open([url]) }
+        guard let (other, container, reader) = workspaceFor(url), other !== window,
+            container.secondary == nil, reader.editor?.exporting != true, other.attachedSheet == nil,
+            reader.editor?.detached != true, workspace.primary.editor?.detached != true
+        else {
+            NSSound.beep()
+            return
+        }
+        windows.removeValue(forKey: other)
+        other.contentView = nil
+        other.close()
+        workspace.attach(reader)
+        window.makeKeyAndOrderFront(nil)
     }
 
     private func recordRecent(_ url: URL) {
@@ -204,7 +261,21 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard let editor = windows[sender]?.editor else { return true }
+        guard sender.attachedSheet == nil else {
+            NSSound.beep()
+            return false
+        }
+        guard let workspace = windows[sender] else { return true }
+        for reader in workspace.available {
+            if let editor = reader.editor, !canClose(editor, in: sender) {
+                workspace.activate(reader)
+                return false
+            }
+        }
+        return true
+    }
+
+    private func canClose(_ editor: Editor, in sender: NSWindow) -> Bool {
         if editor.exporting {
             NSSound.beep()
             return false
@@ -230,6 +301,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let gallery, gallery.attachedSheet != nil {
+            gallery.makeKeyAndOrderFront(nil)
+            return .terminateCancel
+        }
         for window in windows.keys where !windowShouldClose(window) {
             window.makeKeyAndOrderFront(nil)
             return .terminateCancel
@@ -240,7 +315,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === gallery { gallery = nil }
-        windows.removeValue(forKey: window)?.close()
+        windows.removeValue(forKey: window)?.available.forEach { $0.close() }
         window.contentView = nil
     }
 }

@@ -41,3 +41,11 @@ The Mac test suite passed 26 tests. The independent probe verified bilingual ext
 Gemini 4 Neon identified sign-only draft loss, the possibility of offering a temporary fact for profile learning after relaunch, stale suggestions across windows, and signing preview and date edge cases. The editor now retains signature-only drafts, tracks temporary provenance after stripping excerpts, rebuilds candidates when sources change, and separates the saved-signature picker from the destination for new reusable marks.
 
 Native tests cover the eight-field review example, a real PDF reference, scan-based review, temporary facts across relaunch, profile revisions and isolation, signature-only recovery, multiple placements, image and drawn ink, invalidation, and a hosted reader inspector. The independent probes check four signed editable and flat outputs and three searchable outputs. A complete installed-app walkthrough with the actual file pickers, Keychain prompts and physical trackpad drawing remains unverified.
+
+## Milestone 5 document tools
+
+Gemini 4 Neon reviewed markup, organization, split view and Ask. The review identified PDF appearance serialization, selection scope, linked fields, output validation, range resets and pane targeting as areas to correct. A Poppler warning independently reproduced the invalid default appearance of a note. The revised writer emits a PDF string and the rendering check now passes without that warning.
+
+The organizer transforms widgets as a group for each source and independent duplicate. The tests exercise reordered shared widgets with fractional crop coordinates, separate fields on duplicated pages and rejection of incomplete linked widget families. Additional tests cover markup history, signature invalidation, encrypted output and a hosted split window. A simulated provider verified that the default offline gate blocks requests. The local Apple model returned an exact quote and page in a synthetic guided-generation check. Cloud API formats were tested with fixtures, without live paid requests.
+
+Remaining checks include physical gestures, native file dialogs and Keychain interaction on the installed build, Intel hardware, older macOS, large batches, and live provider accounts. Page assembly should be reviewed before relying on complex forms or document navigation.

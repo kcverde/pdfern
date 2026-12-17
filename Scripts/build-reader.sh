@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[[ -f .build/toolchain/libqpdf.a && -f .build/toolchain/libjpeg.a ]] || ./Scripts/prepare-pdf-tools.sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -configuration Release \
   -destination 'platform=macOS' -derivedDataPath .build/Xcode build
 app=".build/Xcode/Build/Products/Release/PDFern.app"

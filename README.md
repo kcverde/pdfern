@@ -2,23 +2,43 @@
 
 # PDFern
 
-A native, offline PDF reader and form editor for Mac. Fill in a document, close it mid-edit and come back later. Export a separate copy while keeping the original intact.
+A native Mac PDF reader and editor with optional cloud reading tools. Fill in a document, close it mid-edit and come back later. Export a separate copy while keeping the original intact.
 
-**Milestone 4 · Profiles, review and signing** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
+**Milestone 5 · Document tools** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
 Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses local matching and shows the source of each proposed answer. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
 ## Build and install
 
-Open [PDFern.xcodeproj](PDFern.xcodeproj) in Xcode and run the PDFern scheme, or use these commands from the repository root with full Xcode selected. The project targets macOS 14 or newer and uses the Swift 6.2 or newer compiler. No external runtime packages or API keys are needed.
+Use full Xcode with the macOS 26 SDK or newer. The deployment target is macOS 14. Prepare the native libraries once before opening [PDFern.xcodeproj](PDFern.xcodeproj) or running the tests. The build downloads checksum-pinned qpdf and libjpeg-turbo source and builds both Mac architectures in `.build/`. Install CMake 3.31 or use `uv` for the project-local CMake fallback. The packaged app needs no Homebrew libraries.
 
 ```sh
+./Scripts/prepare-pdf-tools.sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
-open release/PDFern-0.4.0.dmg
+open release/PDFern-0.5.0.dmg
 ```
 
 Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
+
+### Try the document tools
+
+| Shortcut | What to try |
+| --- | --- |
+| ⌘3 · Markup | Select text and apply a highlight, underline or strikeout. Drag for pen, arrows, lines and shapes. Click to place a note or text. Select a PDFern mark to move, resize, recolor or delete it. |
+| ⌘4 · Organize & Export | Add PDFs or images. Drag thumbnails or use Earlier and Later. Rotate, duplicate, delete, crop, insert a blank page or add a bookmark. Use a range like `1, 3-5` to extract pages. Copy or move pages between A and B to split or combine files. |
+| ⌘5 · Ask PDF | Search for local excerpts, or choose Apple Intelligence on supported Macs. Ask about a single-page selection or chosen pages. Click a source to return to its page. |
+| ⌘6 · Open Beside | Choose another PDF. Click a pane or its title to target it. Zoom independently, enable Sync scroll, or separate the windows again. |
+
+Markup is part of the encrypted working copy. The page organizer is a temporary workspace. Save each assembled PDF before closing it. The original and the existing draft are unchanged. To start from images alone, choose **Create PDF from Images or Files** in Recents. Crops and markup never securely erase content.
+
+For PDF output, choose Original, Balanced or Smaller and optionally require an opening password. **Prepare Preview** builds the file, checks it, and shows its actual size. PDFern does not save the export password. PNG and JPEG outputs are unencrypted. Use a new destination for every export. Protected inputs remain read-only.
+
+### Optional AI reading
+
+Ask starts offline. **Find excerpts** works without a model. Apple Intelligence requires macOS 26 or newer and an available on-device model. The generative options support questions, summaries, explanations, translations and extraction of dates, amounts and obligations. The app checks returned page numbers and quotes against the submitted excerpts. Read the citations before relying on an answer. Exact quotes alone cannot establish that an interpretation is correct.
+
+For OpenAI, Gemini or Anthropic, explicitly enable cloud requests, enter a supported model ID and provide your own API key. Saving a key in Keychain is optional. Review the actual text and instructions before each **Send Once**. Provider charges and data policies apply. No PDF attachments, images, profile records or other panes are added to the request. Text in the selected document may itself be sensitive. Cancel or narrow the scope to exclude it.
 
 ### Try Autofill
 
@@ -58,9 +78,11 @@ This version edits ordinary, printable single-line text fields and adds single-l
 
 Recents stores up to 20 read-only security-scoped bookmarks in an encrypted file under the app’s Application Support folder. The key stays in the Mac keychain. A differently signed build may require renewed Keychain access. Page previews are generated in memory and skipped for encrypted files. If a bookmark is stale, locate the source again with Open PDF.
 
-See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Milestone 5 covers broader editing and reading tools.
+See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Milestone 6 covers sensitive exports. Permanent redaction is unavailable.
 
 ## Checking exports
+
+Run `./Scripts/check-tools.sh` to check page assembly, form independence, AES-256 output, image conversion and markup. The app includes [third-party notices](Native/Notices.txt). This software is based in part on the work of the Independent JPEG Group.
 
 Run `./Scripts/check-recognition.sh` to check bilingual extraction, scanned form detection and pixel comparisons, including a rotated and cropped page. Run `./Scripts/check-working-copy.sh` with Xcode, Python 3, qpdf and Poppler installed. It exercises both export types against both fictional fixtures and leaves the results and renderings under `.build/`.
 

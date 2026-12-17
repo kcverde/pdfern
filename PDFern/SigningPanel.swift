@@ -70,6 +70,7 @@ struct SigningPanel: View {
                 } else {
                     if editor.draft?.signatureRemoved == true {
                         Text("Document changed. Review it before signing again.").foregroundStyle(.orange)
+                        Button("Continue Without Signing", action: editor.continueUnsigned)
                     }
                     Picker("Method", selection: $mode) {
                         ForEach(Method.allCases, id: \.self) { Text($0.rawValue).tag($0) }

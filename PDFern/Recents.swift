@@ -29,6 +29,7 @@ struct DropZone<Content: View>: View {
 }
 
 struct Recents: View {
+    @State private var book: BookSession?
     let choose: () -> Void
     let open: ([URL]) -> Void
     let history: RecentStore
@@ -49,6 +50,9 @@ struct Recents: View {
                     Label("Open PDF…", systemImage: "folder").frame(minWidth: 120)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
+                Button("Create PDF from Images or Files…") { book = try? BookSession() }
+                    .buttonStyle(.link)
+                    .sheet(item: $book) { BookPanel(session: $0) }
                 Text("Drop a PDF here or press ⌘O").foregroundStyle(.secondary)
             }
             if let warning = history.warning {

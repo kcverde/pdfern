@@ -4,6 +4,9 @@ import PDFKit
 
 // Only navigation inside the open document is supported in the reader.
 final class ReadingView: PDFView {
+    var askSelection: (() -> Void)?
+    @objc private func askSelectedText() { askSelection?() }
+    var activatePane: (() -> Void)?
     var onPageClick: ((PDFPage, CGPoint) -> Bool)?
     var onFieldDrag: ((PDFPage, CGPoint, CGPoint, Bool) -> Void)?
     private var down: (page: PDFPage, point: CGPoint)?
@@ -18,8 +21,15 @@ final class ReadingView: PDFView {
         guard window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
         { [weak self] event in
-            guard let self, event.window === self.window, self.onPageClick != nil else { return event }
+            guard let self, event.window === self.window else { return event }
             let point = self.convert(event.locationInWindow, from: nil)
+            if event.type == .leftMouseDown, self.visibleRect.contains(point),
+                let hit = self.window?.contentView?.hitTest(event.locationInWindow),
+                hit === self || hit.isDescendant(of: self)
+            {
+                self.activatePane?()
+            }
+            guard self.onPageClick != nil else { return event }
             if event.type != .leftMouseDown {
                 guard let down = self.down else { return event }
                 let end = event.type == .leftMouseUp
@@ -48,6 +58,11 @@ final class ReadingView: PDFView {
         guard document?.allowsCopying == true, currentSelection != nil else { return nil }
         let menu = NSMenu()
         menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
+        if askSelection != nil {
+            menu.addItem(
+                withTitle: "Ask About Selection…", action: #selector(askSelectedText), keyEquivalent: ""
+            ).target = self
+        }
         return menu
     }
 
@@ -62,12 +77,37 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     func pdfViewOpenPDF(_ sender: PDFView, forRemoteGoToAction action: PDFActionRemoteGoTo) {}
     func pdfViewWillClick(onLink sender: PDFView, with url: URL) {}
 
-    enum Panel { case pages, search, scan }
+    enum Panel { case pages, search, scan, ask }
     private var access: FileAccess?
     let url: URL
     let document: PDFDocument
     let view = ReadingView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
     var editor: Editor?
+    var book: BookSession?
+    func organize(beside other: Reader? = nil) {
+        do { book = try BookSession(reader: self, companion: other) } catch {
+            editor?.message = error.localizedDescription
+        }
+    }
+    private(set) var selectionRequest = 0
+    func askAboutSelection() {
+        guard document.allowsCopying, !document.isEncrypted, let selected = view.currentSelection else {
+            return
+        }
+        if panel == .search {
+            query = ""
+            view.currentSelection = selected
+        }
+        editor?.inspector = nil
+        panel = .ask
+        selectionRequest += 1
+    }
+    func ask() {
+        guard document.allowsCopying, !document.isEncrypted else { return }
+        if panel == .search { query = "" }
+        editor?.inspector = nil
+        panel = panel == .ask ? nil : .ask
+    }
     var scans: ScanIndex?
     private var recognitionMark: PDFAnnotation?
     private var indexedHits = Set<Int>()
@@ -126,6 +166,9 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         super.init()
         document.delegate = self
         view.delegate = self
+        if !document.isEncrypted && document.allowsCopying {
+            view.askSelection = { [weak self] in self?.askAboutSelection() }
+        }
         view.acceptsDraggedFiles = false
         view.displayMode = mode
         view.displayBox = .cropBox

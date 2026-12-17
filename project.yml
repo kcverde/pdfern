@@ -15,6 +15,7 @@ targets:
     platform: macOS
     sources:
       - PDFern
+      - Native
       - path: Design/PDFern.png
         buildPhase: resources
     settings:
@@ -22,8 +23,12 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.kverde.PDFern
         CODE_SIGN_ENTITLEMENTS: PDFern/PDFern.entitlements
         INFOPLIST_FILE: PDFern/Info.plist
-        MARKETING_VERSION: 0.4.0
-        CURRENT_PROJECT_VERSION: 4
+        MARKETING_VERSION: 0.5.0
+        CURRENT_PROJECT_VERSION: 5
+        SWIFT_OBJC_BRIDGING_HEADER: Native/PDFTools.h
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        HEADER_SEARCH_PATHS: '"$(SRCROOT)/.build/toolchain/qpdf-12.4.3/include"'
+        OTHER_LDFLAGS: '"$(SRCROOT)/.build/toolchain/libqpdf.a" "$(SRCROOT)/.build/toolchain/libjpeg.a" -lz -lc++'
       configs:
         Release:
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO

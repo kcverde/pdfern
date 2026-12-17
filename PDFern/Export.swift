@@ -76,6 +76,17 @@ enum Form {
                 field.widgetStringValue = value
             }
         }
+        for mark in answers.marks ?? [] {
+            guard mark.tool != .select, let page = pdf.page(at: mark.page),
+                page.bounds(for: .cropBox).insetBy(dx: -0.001, dy: -0.001).contains(mark.bounds)
+            else { throw CopyError.invalidOutput }
+            if mark.tool.needsText
+                && !fits(mark.text, in: mark.bounds, font: NSFont(name: "Helvetica", size: 12))
+            {
+                throw CopyError.overflow
+            }
+            page.addAnnotation(mark.annotation())
+        }
         for item in answers.overlays {
             guard let page = pdf.page(at: item.page),
                 page.bounds(for: .cropBox).insetBy(dx: -0.001, dy: -0.001).contains(item.bounds),
@@ -160,6 +171,9 @@ struct ExportJob {
                         try checkText(value, in: widget.bounds)
                     }
                 }
+                for mark in draft.answers.marks ?? [] where mark.page == index && mark.tool.needsText {
+                    try checkText(mark.text, in: mark.bounds)
+                }
                 for item in draft.answers.overlays where item.page == index {
                     try checkText(item.text, in: item.bounds)
                 }
@@ -226,14 +240,14 @@ struct ExportJob {
 }
 
 enum PDFDestinationWriter {
-    static func write(to url: URL, original: URL, render: () throws -> Data) throws {
+    static func write(to url: URL, original: URL?, render: () throws -> Data) throws {
         guard url.isFileURL,
             url.resolvingSymlinksInPath().standardizedFileURL
-                != original.resolvingSymlinksInPath().standardizedFileURL,
+                != original?.resolvingSymlinksInPath().standardizedFileURL,
             !FileManager.default.fileExists(atPath: url.path)
         else { throw CopyError.destination }
         func currentDigest() throws -> Data? {
-            guard FileManager.default.fileExists(atPath: original.path) else { return nil }
+            guard let original, FileManager.default.fileExists(atPath: original.path) else { return nil }
             return try Data(SHA256.hash(data: Data(contentsOf: original, options: .mappedIfSafe)))
         }
         let before = try currentDigest()

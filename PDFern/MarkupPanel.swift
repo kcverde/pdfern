@@ -1,0 +1,69 @@
+import PDFKit
+import SwiftUI
+
+struct MarkupPanel: View {
+    @Bindable var editor: Editor
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("Tool", selection: $editor.markTool) {
+                    ForEach(PageMark.Tool.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.onChange(of: editor.markTool) { if editor.markTool != .select { editor.clearDrawing() } }
+                Picker("Color", selection: $editor.markInk) {
+                    ForEach(PageMark.Ink.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                if editor.markTool.usesSelection {
+                    Text("Select text on the page, then apply the mark.")
+                    Button("Apply to Selection") { editor.markSelection() }
+                } else if editor.markTool.needsText {
+                    TextField("Text to place", text: $editor.markText)
+                    Text("Click on the page to place this text.")
+                } else if editor.markTool == .select {
+                    Text("Click a mark to edit it. Drag to move it.")
+                } else {
+                    Text("Drag on the page to draw.")
+                    Slider(value: $editor.markWidth, in: 1...8, step: 1) { Text("Stroke") }
+                }
+                Divider()
+                if let mark = editor.selectedMark {
+                    Text("\(mark.tool.rawValue) · Page \(mark.page+1)").font(.headline)
+                    if mark.tool.needsText {
+                        TextField("Edit text", text: $editor.markText)
+                    }
+                    Button("Apply Color and Style") {
+                        var edited = mark
+                        edited.ink = editor.markInk
+                        edited.width = editor.markWidth
+                        if mark.tool.needsText { edited.text = editor.markText }
+                        editor.replaceMark(edited)
+                    }
+                    ForEach(["Left", "Bottom", "Width", "Height"], id: \.self) { label in
+                        Stepper(label) {
+                            adjust(mark, label, 2)
+                        } onDecrement: {
+                            adjust(mark, label, -2)
+                        }
+                    }
+                    Button("Delete Mark", role: .destructive) { editor.deleteMark(mark.id) }
+                }
+                Text("Marks and crops don’t remove sensitive content. Permanent redaction is unavailable.")
+                    .foregroundStyle(.secondary).font(.callout)
+                ForEach(editor.marks) { mark in
+                    Button("Page \(mark.page+1) · \(mark.tool.rawValue)") { editor.chooseMark(mark) }
+                }
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func adjust(_ mark: PageMark, _ label: String, _ delta: CGFloat) {
+        var edited = mark
+        switch label {
+        case "Left": edited.bounds.origin.x += delta
+        case "Bottom": edited.bounds.origin.y += delta
+        case "Width": edited.bounds.size.width += delta
+        default: edited.bounds.size.height += delta
+        }
+        editor.replaceMark(edited)
+    }
+}

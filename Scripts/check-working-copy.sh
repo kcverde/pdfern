@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p .build
 run="$(mktemp -d "$PWD/.build/working-copy.XXXXXX")"
 echo "$run"
-swiftc -module-cache-path .build/modules PDFern/{WorkingCopy,RecentStore,Profiles,Autofill,Signature,Export,PDFKitOutput,BlankField,Recognition}.swift Experiments/WorkingCopyProbe.swift -o "$run/probe"
+swiftc -module-cache-path .build/modules PDFern/{WorkingCopy,Markup,RecentStore,Profiles,Autofill,Signature,Export,PDFKitOutput,BlankField,Recognition}.swift Experiments/WorkingCopyProbe.swift -o "$run/probe"
 "$run/probe" "$run"
 cd "$run"
 for file in *.pdf; do
