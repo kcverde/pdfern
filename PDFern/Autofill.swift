@@ -1,0 +1,247 @@
+import Foundation
+
+enum Attribute: String, Codable, CaseIterable {
+    case name = "Full name"
+    case birth = "Date of birth"
+    case email = "Email"
+    case phone = "Phone"
+    case street = "Street address"
+    case city = "City"
+    case region = "State and ZIP"
+    case plate = "License plate"
+
+    init?(label: String) {
+        guard !label.contains(where: \.isNumber) else { return nil }
+        let key = label.folding(
+            options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US")
+        )
+        .filter { $0.isLetter }
+        switch key {
+        case "name", "fullname", "nombre", "nombrecompleto": self = .name
+        case "birthdate", "dateofbirth", "dob", "fechadenacimiento", "dateofbirthmmddyyyy": self = .birth
+        case "email", "emailaddress", "correo", "correoelectronico": self = .email
+        case "phone", "phonenumber", "mobile", "telefono": self = .phone
+        case "street", "streetaddress", "address", "addressline", "direccion": self = .street
+        case "city", "ciudad": self = .city
+        case "statezip", "stateandzip", "stateandzipcode", "statezipcode": self = .region
+        case "plate", "licenseplate", "licenceplate", "matricula": self = .plate
+        default: return nil
+        }
+    }
+}
+
+struct Evidence: Codable, Equatable, Identifiable {
+    var id = UUID()
+    let value: String
+    let source: String
+    let excerpt: String
+    let uncertain: Bool
+    let temporary: Bool
+}
+
+struct ReviewItem: Identifiable, Codable, Equatable {
+    let id: String
+    let label: String
+    let attribute: Attribute?
+    let page: Int
+    var bounds: CGRect
+    let overlay: UUID?
+    let required: Bool
+    var candidates: [Evidence] = []
+    var confirmed = false
+    var skipped = false
+    var manual = false
+    var chosen: UUID?
+    var fromTemporary = false
+
+    enum State: String {
+        case ready = "Ready"
+        case conflict = "Needs review"
+        case missing = "Missing"
+        case confirmed = "Confirmed"
+        case skipped = "Left blank"
+    }
+    var state: State {
+        if skipped { return .skipped }
+        if confirmed { return .confirmed }
+        if manual { return .conflict }
+        guard let first = candidates.first else { return .missing }
+        if candidates.contains(where: {
+            $0.uncertain || $0.value.caseInsensitiveCompare(first.value) != .orderedSame
+        }) {
+            return .conflict
+        }
+        return .ready
+    }
+
+    func value(in answers: Answers) -> String {
+        if let overlay { return answers.overlays.first { $0.id == overlay }?.text ?? "" }
+        return answers.fields[id] ?? ""
+    }
+
+    func put(_ value: String, in answers: inout Answers) {
+        if let overlay {
+            answers.overlays.removeAll { $0.id == overlay }
+            if !value.isEmpty {
+                answers.overlays.append(OverlayText(id: overlay, page: page, bounds: bounds, text: value))
+            }
+        } else {
+            answers.fields[id] = value.isEmpty ? nil : value
+        }
+    }
+}
+
+struct Review: Equatable, Codable {
+    let profileID: UUID
+    let revision: UUID
+    let name: String
+    var items: [ReviewItem]
+    var pending: [ReviewItem] { items.filter { !$0.confirmed && !$0.skipped } }
+    var exceptions: [ReviewItem] { pending.filter { $0.state != .ready } }
+    var ready: [ReviewItem] { pending.filter { $0.state == .ready } }
+
+    // Only explicitly accepted answers may survive a session-only source.
+    enum CodingKeys: String, CodingKey { case profileID, revision, name, items }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(profileID, forKey: .profileID)
+        try c.encode(revision, forKey: .revision)
+        try c.encode(name, forKey: .name)
+        let persistent = items.map { item in
+            var saved = item
+            if saved.candidates.contains(where: \.temporary) && !saved.confirmed {
+                // A competing temporary fact must never silently become a ready answer.
+                saved.candidates = []
+            } else {
+                if saved.fromTemporary { saved.chosen = nil }
+                saved.candidates.removeAll(where: \.temporary)
+            }
+            return saved
+        }
+        try c.encode(persistent, forKey: .items)
+    }
+}
+
+// Conservative local extraction. Values always come from a selected source.
+enum LocalFacts {
+    typealias Facts = [Attribute: [Evidence]]
+
+    private static let patterns: [(Attribute, String)] = [
+        (.name, #"(?i)(?:^|\b)(?:i['’]m|my name is|full\s*name\s*[:=]|name\s*:|nombre\s*:)\s*([^,;.\n]+)"#),
+        (
+            .birth,
+            #"(?i)\b(?:born(?: on)?|date\s*of\s*birth|dob|birthdate|fecha de nacimiento)\s*[:=]?\s*(\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4})"#
+        ),
+        (.email, #"(?i)\b([\w.%+\-]+@[\w.\-]+\.[a-z]{2,})\b"#),
+        (
+            .phone,
+            #"(?i)\b(?:phone(?:\s*number)?|mobile|tel[eé]fono|tel)\s*(?:is|[:=])?\s*(\+?[\d(][\d ().-]{5,22}\d)"#
+        ),
+        (
+            .street,
+            #"(?i)(?:^|\b)(?:live at|moved to|previous address was|street(?: address)?\s*[:=]|address\s*[:=]|direcci[oó]n\s*:)\s*([^,;.\n]+?)(?=\s+last\b|[,;.\n]|$)"#
+        ),
+        (.city, #"(?i)\b(?:city|ciudad)\s*[:=]\s*([^,;.\n]+)"#),
+        (.region, #"(?i)\b(?:state\s*(?:and\s*)?zip(?: code)?\s*[:=]\s*|,\s*)([a-z]{2}\s+\d{5}(?:-\d{4})?)\b"#),
+        (
+            .plate,
+            #"(?i)\b(?:(?:license\s*)?plate|matr[ií]cula)\s*(?:is|[:=])\s*([a-z0-9 -]{2,16})(?=[,;.\n]|$)"#
+        ),
+    ]
+    private static let rules = patterns.compactMap { key, pattern in
+        (try? NSRegularExpression(pattern: pattern)).map { (key, $0) }
+    }
+
+    static func extract(_ text: String, source: String, uncertain: Bool = false, temporary: Bool = false)
+        -> Facts
+    {
+        var facts = Facts()
+        for (number, raw) in text.components(separatedBy: .newlines).enumerated() {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            let range = NSRange(line.startIndex..., in: line)
+            func append(_ key: Attribute, _ value: String, _ excerpt: String, check: Bool = false) {
+                let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty else { return }
+                let candidate = Evidence(
+                    value: cleaned, source: "\(source) · line \(number+1)", excerpt: excerpt,
+                    uncertain: uncertain || check, temporary: temporary)
+                facts[key, default: []].append(candidate)
+            }
+            for (key, regex) in rules {
+                for match in regex.matches(in: line, range: range) {
+                    guard let capture = Range(match.range(at: 1), in: line),
+                        let full = Range(match.range, in: line)
+                    else { continue }
+                    let value = String(line[capture])
+                    var check =
+                        line.range(
+                            of:
+                                #"(?i)\b(previous|old|former|expired|other|spouse|partner|child|parent|emergency|guarantor)\b"#,
+                            options: .regularExpression) != nil
+                    if key == .name
+                        && (value.split(separator: " ").count > 5 || value.contains(where: \.isNumber))
+                    {
+                        check = true
+                    }
+                    if key == .plate && !value.contains(where: \.isNumber) { check = true }
+                    if key == .birth {
+                        let parts = value.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+                        check =
+                            check || parts.count != 3 || !(1...12).contains(parts[0])
+                            || !(13...31).contains(parts[1]) || parts[2] < 1000
+                    }
+                    if key == .birth && !check {
+                        let parts = value.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+                        let date = DateComponents(
+                            calendar: Calendar(identifier: .gregorian), year: parts[2], month: parts[0],
+                            day: parts[1])
+                        check = !date.isValidDate || parts[2] > Calendar.current.component(.year, from: Date())
+                    }
+                    append(key, value, String(line[full]), check: check)
+                    if key == .street {
+                        let parts = line[capture.upperBound...].split(
+                            separator: ",", omittingEmptySubsequences: false)
+                        if parts.count >= 3, parts[0].isEmpty {
+                            append(.city, String(parts[1]), String(parts[1]), check: check)
+                        }
+                    }
+                }
+            }
+            if let colon = line.firstIndex(of: ":"), let key = Attribute(label: String(line[..<colon])),
+                facts[key]?.last?.source != "\(source) · line \(number+1)"
+            {
+                append(key, String(line[line.index(after: colon)...]), line, check: true)
+            }
+            if facts[.phone]?.last?.source != "\(source) · line \(number+1)",
+                line.range(of: #"^\+?[\d(][\d ().-]{7,20}\d$"#, options: .regularExpression) != nil
+            {
+                append(.phone, line, line, check: true)
+            }
+            if line.range(
+                of: #"^\d+\s+.+\s(?:Road|Street|Lane|Ave|Avenue|Drive|Rd|St|Ln)\.?$"#,
+                options: [.regularExpression, .caseInsensitive]) != nil
+            {
+                append(.street, line, line, check: true)
+            }
+        }
+        return facts
+    }
+
+    static func collect(_ profile: Profile, references: [ReferenceFile], session: [ReferenceFile], note: String)
+        -> Facts
+    {
+        var facts = extract(profile.notes, source: "Profile notes")
+        func merge(_ extra: Facts) { facts.merge(extra, uniquingKeysWith: +) }
+        for file in references + session {
+            let temporary = session.contains { $0.id == file.id }
+            for (index, page) in file.pages.enumerated() {
+                merge(
+                    extract(
+                        page.text, source: "\(file.name) · page \(index+1)", uncertain: page.recognized,
+                        temporary: temporary))
+            }
+        }
+        merge(extract(note, source: "This form", temporary: true))
+        return facts
+    }
+}

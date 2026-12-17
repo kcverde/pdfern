@@ -122,6 +122,12 @@ struct ExportJob {
         else { throw CopyError.invalidOutput }
         try Form.supported(pdf)
         try Form.apply(draft.answers, to: pdf)
+        for signature in draft.signatures ?? [] {
+            try signature.validate(in: pdf)
+            for annotation in signature.annotations() {
+                pdf.page(at: signature.page)?.addAnnotation(annotation)
+            }
+        }
         guard
             let bytes = pdf.dataRepresentation(options: [
                 PDFDocumentWriteOption.burnInAnnotationsOption: kind == .flat
@@ -157,12 +163,31 @@ struct ExportJob {
                 for item in draft.answers.overlays where item.page == index {
                     try checkText(item.text, in: item.bounds)
                 }
+                for mark in draft.signatures ?? [] where mark.page == index {
+                    if let date = mark.date { try checkText(date, in: mark.dateBounds) }
+                }
                 var annotations: CGPDFArrayRef?
                 guard page.annotations.isEmpty, let dict = check.dictionary,
                     !CGPDFDictionaryGetArray(dict, "Annots", &annotations)
                         || annotations.map(CGPDFArrayGetCount) == 0
                 else { throw CopyError.invalidOutput }
             } else {
+                for signature in draft.signatures ?? [] where signature.page == index {
+                    if let date = signature.date {
+                        guard
+                            page.annotations.contains(where: {
+                                $0.type == "FreeText" && $0.contents == date && $0.hasAppearanceStream
+                                    && $0.bounds.intersects(signature.dateBounds)
+                            })
+                        else { throw CopyError.invalidOutput }
+                    }
+                    guard
+                        page.annotations.contains(where: {
+                            $0.type == "Ink" && !$0.bounds.intersection(signature.bounds).isEmpty
+                                && !($0.paths ?? []).isEmpty
+                        })
+                    else { throw CopyError.invalidOutput }
+                }
                 guard page.annotations.count == original.annotations.count else {
                     throw CopyError.invalidOutput
                 }

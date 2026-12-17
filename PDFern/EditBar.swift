@@ -55,6 +55,9 @@ struct EditBar: View {
                 if editor.saveFailed {
                     Button("Retry Save") { editor.flush() }
                 }
+                if editor.draft?.signatureRemoved == true {
+                    Button("Sign again") { editor.openInspector(.sign) }.foregroundStyle(.orange)
+                }
                 Text(editor.status).font(.callout).foregroundStyle(editor.saveFailed ? Color.red : .secondary)
                 Menu {
                     Button("Discard Working Copy…", role: .destructive) { confirmingDiscard = true }
@@ -84,8 +87,16 @@ struct EditTools: View {
     @Bindable var editor: Editor
 
     var body: some View {
-        Button(editor.showing ? "Done" : "Fill", systemImage: "pencil", action: editor.toggle)
-            .help("Fill a text field or place text on a page")
+        Button(editor.showing ? "Done" : "Fill", systemImage: "pencil") {
+            editor.inspector = nil
+            editor.toggle()
+        }
+        .help("Fill a text field or place text on a page")
+        Button(editor.review == nil ? "Autofill" : "Review", systemImage: "person.text.rectangle") {
+            editor.openInspector(editor.review == nil ? .setup : .review)
+        }
+        Button("Sign", systemImage: "signature") { editor.openInspector(.sign) }
+            .labelStyle(.iconOnly).help("Sign document")
         Menu {
             Button("Searchable PDF…", action: editor.exportSearchable).disabled(editor.scans?.ready != true)
             Button("Editable PDF…") { editor.export(.editable) }.disabled(!editor.hasDraft)

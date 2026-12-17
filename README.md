@@ -4,9 +4,9 @@
 
 A native, offline PDF reader and form editor for Mac. Fill in a document, close it mid-edit and come back later. Export a separate copy while keeping the original intact.
 
-**Milestone 3 · Local recognition** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
+**Milestone 4 · Profiles, review and signing** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
-Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Profile assistance is a later milestone. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
+Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses local matching and shows the source of each proposed answer. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
 ## Build and install
 
@@ -15,10 +15,27 @@ Open [PDFern.xcodeproj](PDFern.xcodeproj) in Xcode and run the PDFern scheme, or
 ```sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
-open release/PDFern-0.3.0.dmg
+open release/PDFern-0.4.0.dmg
 ```
 
 Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
+
+### Try Autofill
+
+1. Open a fresh copy of the [fictional Northbank form](Reference/Northbank-Form.pdf). Click **Autofill → New Profile**. Name the profile Maya and paste these fictional notes.
+
+   > I’m Maya Chen, born 03/18/1991. My email is maya@example.org and my phone number is (503) 555-0142.
+   >
+   > I live at 42 Cedar Lane, Portland, OR 97205.
+
+2. Save the profile. For a second address, enter “Street address: 18 Alder Road” in the one-off facts box. You can also add a reference PDF or image. Click **Suggest Answers**.
+3. Expect six ready answers, a choice between two addresses and a missing license plate. Choose an address, enter a fictional plate and accept the ready answers. Only confirmed suggestions are included in exported copies. An unfinished draft export prompts for confirmation.
+4. **Review Profile Updates** lets you append specific facts to your notes. Unchecked changes are skipped. A session-only source is excluded from profile learning. Accepted values remain part of the document.
+5. The signature button also works without Autofill. Type a name, draw or import dark ink on a light background. Preview the mark, click to place it, adjust its width and optionally include today’s date. Press **Apply to Page** for each placement. Saving a reusable mark to a profile is opt-in. Changing content removes prior approval, including after undo. These are visual marks, not certificate signatures.
+
+Profiles are encrypted with a local Keychain key. Attaching a reference stores its extracted text and page numbers, not the original file. Reattach a file to refresh it. References support unencrypted, copyable PDFs of up to 50 pages or common image formats, up to 30 MB each. Drafts have their own encrypted history. Deleting a profile does not erase existing drafts or exported documents.
+
+Matching recognizes common field names and explicit facts, including labeled lines. It does not interpret arbitrary instructions. Use manual review for multi-person forms, unusual formats and uncertain readings. Scanned suggestions always need individual confirmation.
 
 ### Try a working copy
 
@@ -41,7 +58,7 @@ This version edits ordinary, printable single-line text fields and adds single-l
 
 Recents stores up to 20 read-only security-scoped bookmarks in an encrypted file under the app’s Application Support folder. The key stays in the Mac keychain. A differently signed build may require renewed Keychain access. Page previews are generated in memory and skipped for encrypted files. If a bookmark is stale, locate the source again with Open PDF.
 
-See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Milestone 4 covers profile-based suggestions, review and signatures.
+See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Milestone 5 covers broader editing and reading tools.
 
 ## Checking exports
 

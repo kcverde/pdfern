@@ -1,0 +1,388 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct AssistantPanel: View {
+    @Bindable var editor: Editor
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title).font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Button("Close", systemImage: "xmark.circle.fill") { editor.inspector = nil }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+            }.padding(16)
+            Divider()
+            switch editor.inspector {
+            case .setup: ProfileChooser(editor: editor)
+            case .review: ReviewPanel(editor: editor)
+            case .learn: ProfileUpdates(editor: editor)
+            case .sign: SigningPanel(editor: editor)
+            case nil: EmptyView()
+            }
+        }
+        .background(.background)
+
+    }
+
+    private var title: String {
+        switch editor.inspector {
+        case .setup: "Autofill"
+        case .review: "Review answers"
+        case .learn: "Profile updates"
+        case .sign: "Sign document"
+        case nil: ""
+        }
+    }
+}
+
+private struct ReferenceButton: View {
+    let title: String
+    @Binding var files: [ReferenceFile]
+    @Binding var busy: Bool
+    @State private var failure = false
+    @State private var task: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.pdf, .png, .jpeg, .tiff, .heic]
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            busy = true
+            task = Task {
+                defer { busy = false }
+                do {
+                    let file = try await ReferenceFile.read(url)
+                    try Task.checkCancellation()
+                    files.append(file)
+                } catch { if !Task.isCancelled { failure = true } }
+            }
+        } label: {
+            Label(busy ? "Reading…" : title, systemImage: "paperclip")
+        }
+        .disabled(busy)
+        .onDisappear { task?.cancel() }
+        .alert("Couldn’t read this reference", isPresented: $failure) {
+            Button("OK") {}
+        } message: {
+            Text("Use an unprotected PDF up to 50 pages or a readable image, up to 30 MB.")
+        }
+    }
+}
+
+private struct ProfileChooser: View {
+    @Bindable var editor: Editor
+    @State private var selected: UUID?
+    @State private var references = Set<UUID>()
+    @State private var session: [ReferenceFile] = []
+    @State private var note = ""
+    @State private var editing: Profile?
+    @State private var busy = false
+    private var profile: Profile? { editor.vault.profile(selected) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("On this Mac", systemImage: "lock").foregroundStyle(.secondary)
+                Text("Choose whose details to use. PDFern matches common labels and explicit facts locally.")
+                    .font(.callout)
+                Picker("Profile", selection: $selected) {
+                    Text("Choose a profile…").tag(nil as UUID?)
+                    ForEach(editor.vault.profiles) { person in Text(person.name).tag(Optional(person.id)) }
+                }.disabled(busy)
+                    .onChange(of: selected) {
+                        references = []
+                        session = []
+                        note = ""
+                    }
+                HStack {
+                    Button("New Profile…") { editing = Profile() }
+                    if let profile { Button("Edit Profile…") { editing = profile } }
+                }.disabled(busy)
+                if let profile {
+                    Divider()
+                    Text("Supporting documents").fontWeight(.semibold)
+                    ForEach(profile.references) { ref in
+                        Toggle(
+                            ref.name,
+                            isOn: Binding(
+                                get: { references.contains(ref.id) },
+                                set: { include in
+                                    if include { references.insert(ref.id) } else { references.remove(ref.id) }
+                                }))
+                    }
+                    ForEach(session) { file in
+                        HStack {
+                            Text(file.name).lineLimit(1)
+                            Spacer()
+                            Button("Remove", systemImage: "xmark") { session.removeAll { $0.id == file.id } }
+                                .labelStyle(.iconOnly)
+                        }
+                    }
+                    ReferenceButton(title: "Add for This Session…", files: $session, busy: $busy)
+                    Text("Only accepted values from session files are saved in this draft.").font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("One-off facts, e.g. My plate is ABC 123.", text: $note, axis: .vertical)
+                        .lineLimit(2...5)
+                    if editor.review != nil {
+                        Text("Running Autofill again replaces previous automatic answers. Manual entries stay.")
+                            .foregroundStyle(.secondary)
+                    }
+                    if editor.draft?.signatures?.isEmpty == false {
+                        Text("Autofill will remove the signature for fresh approval.").foregroundStyle(.orange)
+                    }
+                    if editor.scans?.running == true {
+                        Text("Recognizing scanned fields…").foregroundStyle(.secondary)
+                    }
+                    Button("Suggest Answers") {
+                        do {
+                            try editor.propose(
+                                profile: profile, referenceIDs: references, session: session, note: note)
+                        } catch { editor.message = error.localizedDescription }
+                    }.buttonStyle(.borderedProminent).disabled(busy || editor.scans?.running == true)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+        }.sheet(item: $editing) { item in
+            ProfileSheet(vault: editor.vault, profile: item, creating: editor.vault.profile(item.id) == nil) {
+                id in
+                selected = id
+                references = []
+            }
+        }
+    }
+}
+
+private struct ProfileSheet: View {
+    let vault: ProfileVault
+    @State var profile: Profile
+    let creating: Bool
+    let saved: (UUID?) -> Void
+    @State private var busy = false
+    @State private var deleting = false
+    @State private var issue: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(creating ? "New profile" : "Edit profile").font(.title2.bold())
+            TextField("Profile name", text: $profile.name)
+            Text("Notes").font(.headline)
+            Text(
+                "For example, “I’m Maya Chen, born 03/18/1991.” Paste notes or use one fact per line, such as “City: Portland”."
+            )
+            .foregroundStyle(.secondary).font(.callout)
+            TextEditor(text: $profile.notes).font(.body).frame(height: 150).border(.quaternary)
+            Text("Reference text is extracted on this Mac and encrypted with your notes.").font(.caption)
+            ScrollView {
+                VStack(alignment: .leading) {
+                    ForEach(profile.references) { ref in
+                        DisclosureGroup(ref.name) {
+                            ForEach(ref.pages.indices, id: \.self) { i in
+                                Text("Page \(i+1)").bold()
+                                Text(ref.pages[i].text).textSelection(.enabled).frame(
+                                    maxWidth: .infinity, alignment: .leading)
+                            }
+                            Button("Remove Reference") { profile.references.removeAll { $0.id == ref.id } }
+                        }
+                    }
+                    ForEach(profile.signatures) { art in
+                        HStack {
+                            SignatureThumbnail(art: art).frame(width: 128, height: 32)
+                            Text(art.signer)
+                            Spacer()
+                            Button("Remove") { profile.signatures.removeAll { $0.id == art.id } }
+                        }
+                    }
+                }
+            }.frame(maxHeight: 120)
+            ReferenceButton(title: "Attach PDF or Image…", files: $profile.references, busy: $busy)
+            if let issue { Text(issue).foregroundStyle(.red) }
+            HStack {
+                if !creating {
+                    Button("Delete Profile…", role: .destructive) { deleting = true }
+                        .confirmationDialog(
+                            "Delete this profile, references and saved signatures?", isPresented: $deleting
+                        ) {
+                            Button("Delete Profile", role: .destructive) {
+                                do {
+                                    try vault.delete(profile)
+                                    saved(nil)
+                                    dismiss()
+                                } catch { issue = error.localizedDescription }
+                            }
+                        } message: {
+                            Text("Existing document drafts keep their own review history.")
+                        }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save Profile") {
+                    do {
+                        let item = try vault.save(profile, creating: creating)
+                        saved(item.id)
+                        dismiss()
+                    } catch { issue = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction).disabled(
+                    profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+            }
+        }.padding(22).frame(width: 490)
+    }
+}
+
+private struct ReviewPanel: View {
+    @Bindable var editor: Editor
+    var body: some View {
+        if let review = editor.review, let answers = editor.draft?.answers {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label(review.name, systemImage: "person.circle").fontWeight(.semibold)
+                    Spacer()
+                    Button("Change…") { editor.openInspector(.setup) }
+                }
+                if !editor.reviewIsCurrent && !review.pending.isEmpty {
+                    Text("Profile changed. Refresh Autofill before using these sources.").foregroundStyle(
+                        .orange)
+                }
+                let missing = review.items.filter { $0.state == .missing }.count
+                let confirmed = review.items.filter(\.confirmed).count
+                Text(
+                    "\(review.ready.count) ready · \(review.exceptions.count - missing) to review · \(missing) missing"
+                )
+                Text("\(confirmed) confirmed of \(review.items.count)").foregroundStyle(.secondary)
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(
+                                review.exceptions + review.ready
+                                    + review.items.filter { $0.confirmed || $0.skipped }
+                            ) { item in
+                                AnswerRow(
+                                    editor: editor, item: item,
+                                    answer: editor.proposal(item.id) ?? item.value(in: answers)
+                                ).id(item.id)
+                                Divider()
+                            }
+                        }
+                    }.onChange(of: editor.selectedReviewID) {
+                        if let id = editor.selectedReviewID { proxy.scrollTo(id, anchor: .top) }
+                    }
+                }
+                if !review.ready.isEmpty {
+                    Button("Accept \(review.ready.count) Ready Answers") {
+                        do { try editor.acceptReady() } catch { editor.message = error.localizedDescription }
+                    }.buttonStyle(.borderedProminent).disabled(!editor.reviewIsCurrent)
+                }
+                if review.pending.isEmpty {
+                    if !editor.learningItems.isEmpty {
+                        Button("Review Profile Updates…") { editor.inspector = .learn }
+                    }
+                    Button("Sign…") { editor.openInspector(.sign) }
+                }
+            }.padding(14)
+        } else {
+            Button("Choose Profile…") { editor.openInspector(.setup) }.padding()
+            Spacer()
+        }
+    }
+}
+
+private struct AnswerRow: View {
+    @Bindable var editor: Editor
+    let item: ReviewItem
+    let answer: String
+    @State private var input = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Button {
+                if editor.selectedReviewID == item.id {
+                    editor.selectedReviewID = nil
+                } else {
+                    editor.locate(item)
+                }
+            } label: {
+                HStack {
+                    Text(item.label).fontWeight(.medium)
+                    Spacer()
+                    Text(item.state.rawValue).font(.caption).foregroundStyle(
+                        item.state == .conflict ? Color.orange : .secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if !answer.isEmpty {
+                Text(answer).foregroundStyle(item.state == .ready ? Color.accentColor : .primary).textSelection(
+                    .enabled)
+            }
+            if editor.selectedReviewID == item.id {
+                Text("Page \(item.page+1)" + (item.required ? " · Required" : "")).font(.caption)
+                if item.state == .conflict {
+                    Text(item.manual ? "Confirm your edit." : "Check the sources and field before choosing.")
+                        .font(.callout)
+                }
+                ForEach(item.candidates) { fact in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(fact.source).font(.caption).foregroundStyle(.secondary)
+                        Text(fact.excerpt).textSelection(.enabled).font(.callout)
+                        Button(item.chosen == fact.id ? "Selected · \(fact.value)" : "Use \(fact.value)") {
+                            resolve(.source(fact.id))
+                        }.disabled(!editor.reviewIsCurrent)
+                    }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(
+                        .quaternary, in: RoundedRectangle(cornerRadius: 7))
+                }
+                TextField("Enter answer", text: $input).onSubmit {
+                    if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        resolve(.manual(input))
+                    }
+                }
+                .onChange(of: answer, initial: true) { input = answer }
+                HStack {
+                    Button("Confirm") { resolve(.manual(input)) }.disabled(
+                        input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(item.required ? "Skip for draft" : "Leave blank") { resolve(.skip) }
+                }
+            }
+        }
+    }
+    private func resolve(_ choice: Editor.Resolution) {
+        do { try editor.resolve(item.id, choice) } catch { editor.message = error.localizedDescription }
+    }
+}
+
+private struct ProfileUpdates: View {
+    @Bindable var editor: Editor
+    @State private var approved = Set<String>()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(
+                "Append only the checked facts to \(editor.review?.name ?? "this profile"). Existing notes stay unchanged. Unchecked updates will be skipped."
+            )
+            ScrollView {
+                ForEach(editor.learningItems) { item in
+                    VStack(alignment: .leading) {
+                        Toggle(
+                            item.label,
+                            isOn: Binding(
+                                get: { approved.contains(item.id) },
+                                set: { yes in
+                                    if yes { approved.insert(item.id) } else { approved.remove(item.id) }
+                                }))
+                        let old = item.candidates.filter { $0.source.hasPrefix("Profile notes") }.map(\.value)
+                        Text("Previous · " + (old.isEmpty ? "No entry" : old.joined(separator: ", ")))
+                            .foregroundStyle(.secondary)
+                        if let answers = editor.draft?.answers {
+                            Text("New · " + item.value(in: answers)).fontWeight(.medium)
+                        }
+                        Text(
+                            "From page \(item.page+1) · "
+                                + (item.candidates.first { $0.id == item.chosen }?.source ?? "Manual entry")
+                        ).font(.caption)
+                        Divider()
+                    }
+                }
+            }
+            Button("Append Selected Facts") {
+                do { try editor.learn(approved) } catch { editor.message = error.localizedDescription }
+            }.buttonStyle(.borderedProminent).disabled(approved.isEmpty)
+            Button("Skip") { editor.inspector = .review }
+        }.padding(16)
+    }
+}

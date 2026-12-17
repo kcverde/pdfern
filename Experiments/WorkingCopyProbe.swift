@@ -15,6 +15,11 @@ struct WorkingCopyProbe {
             draft.answers.overlays = [
                 OverlayText(page: 0, bounds: CGRect(x: 40, y: 85, width: 180, height: 22), text: "Fern4827")
             ]
+            draft.signatures = [
+                VisualSignature(
+                    art: try .typed("Maya Chen"), page: 0, bounds: CGRect(x: 235, y: 85, width: 144, height: 36)
+                )
+            ]
             for kind in ExportKind.allCases {
                 let job = ExportJob(source: bytes, draft: draft, kind: kind)
                 let output = folder.appendingPathComponent("\(name)-\(kind).pdf")

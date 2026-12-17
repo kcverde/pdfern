@@ -22,8 +22,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.kverde.PDFern
         CODE_SIGN_ENTITLEMENTS: PDFern/PDFern.entitlements
         INFOPLIST_FILE: PDFern/Info.plist
-        MARKETING_VERSION: 0.3.0
-        CURRENT_PROJECT_VERSION: 3
+        MARKETING_VERSION: 0.4.0
+        CURRENT_PROJECT_VERSION: 4
+      configs:
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
   PDFernTests:
     type: bundle.unit-test
     platform: macOS
