@@ -59,10 +59,15 @@ struct AutofillControls: View {
                 }
             } else {
                 Button(provider.cloud ? "Review Request…" : "Suggest Answers", action: prepare)
-                    .buttonStyle(.borderedProminent).disabled(editor.scans?.running == true)
+                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(!editor.canStartMatching)
+                if !editor.canStartMatching && editor.scans?.running == true {
+                    Text("Waiting for field recognition to finish.").foregroundStyle(.secondary)
+                }
             }
         }
         .font(.callout)
+        .onChange(of: processing) { if processing { editor.announce("Matching form fields") } }
+        .onChange(of: status) { if !status.isEmpty { editor.announce(status) } }
         .onChange(of: provider) {
             cancel()
             key = ""

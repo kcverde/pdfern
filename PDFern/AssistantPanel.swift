@@ -3,20 +3,22 @@ import UniformTypeIdentifiers
 
 struct AssistantPanel: View {
     @Bindable var editor: Editor
+    var editFields: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(title).font(.system(size: 16, weight: .semibold))
+                Text(title).font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Close", systemImage: "xmark.circle.fill") { editor.inspector = nil }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                Button("Close", systemImage: "xmark.circle.fill", action: editor.closeInspector)
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).accessibilityLabel("Close \(title)")
+                    .help("Close \(title) (Esc)")
             }.padding(16)
             Divider()
             switch editor.inspector {
             case .redact: RedactionPanel(editor: editor)
             case .markup: MarkupPanel(editor: editor)
-            case .setup: ProfileChooser(editor: editor)
+            case .setup: ProfileChooser(editor: editor, editFields: editFields)
             case .review: ReviewPanel(editor: editor)
             case .learn: ProfileUpdates(editor: editor)
             case .sign: SigningPanel(editor: editor)
@@ -24,6 +26,7 @@ struct AssistantPanel: View {
             }
         }
         .background(.background)
+        .onExitCommand(perform: editor.escapeInspector)
 
     }
 
@@ -76,6 +79,7 @@ private struct ReferenceButton: View {
 
 private struct ProfileChooser: View {
     @Bindable var editor: Editor
+    let editFields: (() -> Void)?
     @State private var selected: UUID?
     @State private var references = Set<UUID>()
     @State private var session: [ReferenceFile] = []
@@ -88,64 +92,75 @@ private struct ProfileChooser: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                AutofillGuide(editor: editor, editFields: editFields).disabled(processing || busy)
                 TodayActions(editor: editor).disabled(processing || busy)
-                Text("Choose a profile. Review the sources before accepting answers.")
-                    .font(.callout)
-                Picker("Profile", selection: $selected) {
-                    Text("Choose a profile…").tag(nil as UUID?)
-                    ForEach(editor.vault.profiles) { person in Text(person.name).tag(Optional(person.id)) }
-                }.disabled(busy || processing)
-                    .onChange(of: selected) {
-                        references = []
-                        session = []
-                        note = ""
-                    }
+                if editor.vault.profiles.isEmpty {
+                    Text("Create a profile with your details to get started. Profiles stay on this Mac.")
+                        .font(.callout)
+                } else {
+                    Picker("Profile", selection: $selected) {
+                        Text("Choose a profile…").tag(nil as UUID?)
+                        ForEach(editor.vault.profiles) { person in Text(person.name).tag(Optional(person.id)) }
+                    }.disabled(busy || processing)
+                        .onChange(of: selected) {
+                            references = []
+                            session = []
+                            note = ""
+                        }
+                }
                 HStack {
                     Button("New Profile…") { editing = Profile() }
                     if let profile { Button("Edit Profile…") { editing = profile } }
                 }.disabled(busy || processing)
                 if let profile {
                     Divider()
-                    Group {
-                        Text("Supporting documents").fontWeight(.semibold)
-                        ForEach(profile.references) { ref in
-                            Toggle(
-                                ref.name,
-                                isOn: Binding(
-                                    get: { references.contains(ref.id) },
-                                    set: { include in
-                                        if include {
-                                            references.insert(ref.id)
-                                        } else {
-                                            references.remove(ref.id)
-                                        }
-                                    }))
-                        }
-                        ForEach(session) { file in
-                            HStack {
-                                Text(file.name).lineLimit(1)
-                                Spacer()
-                                Button("Remove", systemImage: "xmark") {
-                                    session.removeAll { $0.id == file.id }
-                                }
-                                .labelStyle(.iconOnly)
+                    DisclosureGroup("Supporting documents and notes") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(profile.references) { ref in
+                                Toggle(
+                                    ref.name,
+                                    isOn: Binding(
+                                        get: { references.contains(ref.id) },
+                                        set: { include in
+                                            if include {
+                                                references.insert(ref.id)
+                                            } else {
+                                                references.remove(ref.id)
+                                            }
+                                        }))
                             }
-                        }
-                        ReferenceButton(title: "Add for This Session…", files: $session, busy: $busy)
-                        Text("Only accepted values from session files are saved in this draft.").font(.caption)
+                            ForEach(session) { file in
+                                HStack {
+                                    Text(file.name).lineLimit(1)
+                                    Spacer()
+                                    Button("Remove", systemImage: "xmark") {
+                                        session.removeAll { $0.id == file.id }
+                                    }
+                                    .labelStyle(.iconOnly)
+                                }
+                            }
+                            ReferenceButton(title: "Add for This Session…", files: $session, busy: $busy)
+                            Text("Only accepted values from session files are saved in this draft.").font(
+                                .caption
+                            )
                             .foregroundStyle(.secondary)
-                        TextField("One-off facts, e.g. My plate is ABC 123.", text: $note, axis: .vertical)
-                            .lineLimit(2...5)
-                    }.disabled(processing)
+                            TextField("One-off facts, e.g. My plate is ABC 123.", text: $note, axis: .vertical)
+                                .lineLimit(2...5)
+                        }.padding(.top, 8)
+                    }.disabled(processing || busy)
+                    if !references.isEmpty || !session.isEmpty || !note.isEmpty {
+                        Text(
+                            "\(references.count + session.count) supporting files"
+                                + (note.isEmpty ? "" : " · one-off note included")
+                        )
+                        .font(.callout).foregroundStyle(.secondary)
+                    }
                     if editor.review != nil {
                         Text("Running Autofill again replaces previous automatic answers. Manual entries stay.")
                             .foregroundStyle(.secondary)
                     }
                     if editor.draft?.signatures?.isEmpty == false {
                         Text("Autofill will remove the signature for fresh approval.").foregroundStyle(.orange)
-                    }
-                    if editor.scans?.running == true {
-                        Text("Recognizing scanned fields…").foregroundStyle(.secondary)
                     }
                     AutofillControls(
                         editor: editor, profile: profile, references: references, session: session, note: note,
@@ -183,7 +198,8 @@ private struct ProfileSheet: View {
                 "For example, “I’m Maya Chen, born 03/18/1991.” Paste notes or use one fact per line, such as “City: Portland”."
             )
             .foregroundStyle(.secondary).font(.callout)
-            TextEditor(text: $profile.notes).font(.body).frame(height: 150).border(.quaternary)
+            TextEditor(text: $profile.notes).accessibilityLabel("Profile notes").font(.body).frame(height: 150)
+                .border(.quaternary)
             Text("Reference text is extracted on this Mac and encrypted with your notes.").font(.caption)
             ScrollView {
                 VStack(alignment: .leading) {
@@ -241,14 +257,14 @@ private struct ProfileSheet: View {
     }
 }
 
-private extension ColorScheme {
-    var reviewWarning: Color {
+extension ColorScheme {
+    fileprivate var reviewWarning: Color {
         self == .dark
             ? Color(red: 1, green: 202 / 255, blue: 121 / 255)
             : Color(red: 153 / 255, green: 87 / 255, blue: 8 / 255)
     }
 
-    var suggestedAnswer: Color {
+    fileprivate var suggestedAnswer: Color {
         self == .dark
             ? Color(red: 166 / 255, green: 190 / 255, blue: 1)
             : Color(red: 50 / 255, green: 91 / 255, blue: 203 / 255)
@@ -276,7 +292,22 @@ private struct ReviewPanel: View {
                 Text(
                     "\(review.ready.count) ready · \(review.exceptions.count - missing) to review · \(missing) missing"
                 )
-                Text("\(confirmed) confirmed of \(review.items.count)").foregroundStyle(.secondary)
+                let resolved = review.items.count - review.pending.count
+                ProgressView(value: Double(resolved), total: Double(max(1, review.items.count)))
+                    .accessibilityLabel("Answers reviewed")
+                    .accessibilityValue("\(resolved) of \(review.items.count)")
+                HStack {
+                    Text("\(confirmed) confirmed · \(resolved-confirmed) skipped").foregroundStyle(.secondary)
+                    Spacer()
+                    if !review.pending.isEmpty {
+                        Button("Previous unanswered field", systemImage: "chevron.up") { editor.stepReview(-1) }
+                            .keyboardShortcut(.upArrow, modifiers: [.command, .control])
+                            .labelStyle(.iconOnly).help("Previous unanswered field (⌃⌘↑)")
+                        Button("Next unanswered field", systemImage: "chevron.down") { editor.stepReview(1) }
+                            .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+                            .labelStyle(.iconOnly).help("Next unanswered field (⌃⌘↓)")
+                    }
+                }.font(.callout)
                 Divider()
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -298,7 +329,10 @@ private struct ReviewPanel: View {
                     }
                 }
                 if !review.ready.isEmpty {
-                    Button("Accept \(review.ready.count) Ready Answers") {
+                    Button(
+                        review.ready.count == 1
+                            ? "Accept 1 Ready Answer" : "Accept \(review.ready.count) Ready Answers"
+                    ) {
                         do { try editor.acceptReady() } catch { editor.message = error.localizedDescription }
                     }.buttonStyle(.borderedProminent).disabled(!editor.reviewIsCurrent)
                 }
@@ -333,12 +367,18 @@ private struct AnswerRow: View {
                 }
             } label: {
                 HStack {
+                    Image(systemName: editor.selectedReviewID == item.id ? "chevron.down" : "chevron.right")
+                        .font(.caption).accessibilityHidden(true)
                     Text(item.label).fontWeight(.medium)
                     Spacer()
                     Text(item.state.rawValue).font(.caption).foregroundStyle(
                         item.state == .conflict ? scheme.reviewWarning : .secondary)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
+                .accessibilityLabel("\(item.label), page \(item.page+1)" + (item.required ? ", required" : ""))
+                .accessibilityValue(item.state.rawValue)
+                .accessibilityAddTraits(editor.selectedReviewID == item.id ? .isSelected : [])
+                .accessibilityHint("Show or hide the answer and its sources")
             if !answer.isEmpty {
                 Text(verbatim: answer)
                     .foregroundStyle(item.previewValue != nil ? scheme.suggestedAnswer : .primary)
@@ -375,21 +415,25 @@ private struct AnswerRow: View {
                                 .foregroundStyle(scheme.reviewWarning)
                         }
                         Text(fact.excerpt).textSelection(.enabled).font(.callout)
-                        Button(item.chosen == fact.id ? "Selected · \(fact.value)" : "Use \(fact.value)") {
-                            resolve(.source(fact.id))
-                        }.disabled(!editor.reviewIsCurrent)
+                        if item.candidates.count > 1 || item.previewValue == nil || input != fact.value {
+                            Button(item.chosen == fact.id ? "Selected · \(fact.value)" : "Use \(fact.value)") {
+                                resolve(.source(fact.id))
+                            }.disabled(!editor.reviewIsCurrent)
+                        }
                     }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(
                         .quaternary, in: RoundedRectangle(cornerRadius: 7))
                 }
-                TextField("Enter answer", text: $input).onSubmit {
+                TextField("Enter answer", text: $input).accessibilityLabel("Answer for \(item.label)").onSubmit
+                {
                     if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         confirmInput()
                     }
                 }
                 .onChange(of: answer, initial: true) { input = answer }
                 HStack {
-                    Button("Confirm") { confirmInput() }.disabled(
-                        input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Confirm") { confirmInput() }.buttonStyle(.borderedProminent).disabled(
+                        input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || (!editor.reviewIsCurrent && input == item.previewValue))
                     Button(item.required ? "Skip for draft" : "Leave blank") { resolve(.skip) }
                 }
             }

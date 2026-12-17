@@ -26,11 +26,30 @@ struct RedactionProbe {
             ]
         }
         let copy = try RedactedPDF.build(source: bytes, draft: draft, version: UUID())
-        try PDFDestinationWriter.write(to: folder.appendingPathComponent("copy.pdf"), original: source) {
+        try PDFDestinationWriter.write(
+            to: folder.appendingPathComponent("copy.pdf"), original: source, verifyStaging: true
+        ) {
             try RasterVerifier.check(copy)
             return copy.bytes
         }
         guard try Data(contentsOf: source) == bytes else { throw CopyError.changed }
+        for name in ["offset", "unsupported"] {
+            let url = folder.appendingPathComponent(name + ".pdf")
+            let input = try Data(contentsOf: url)
+            var example = Draft(stamp: try SourceStamp(url), source: input)
+            example.answers.redactions = [
+                RedactionRegion(page: 0, bounds: CGRect(x: -18, y: 30, width: 43, height: 40)),
+                RedactionRegion(page: 0, bounds: CGRect(x: 18, y: 30, width: 42, height: 40)),
+            ]
+            do {
+                let built = try RedactedPDF.build(source: input, draft: example, version: UUID())
+                guard name == "offset" else { throw CopyError.invalidOutput }
+                try built.bytes.write(
+                    to: folder.appendingPathComponent("offset-copy.pdf"), options: .withoutOverwriting)
+            } catch CopyError.incompatible where name == "unsupported" {
+                print("Unsupported page units refused.")
+            }
+        }
         let mixed = folder.appendingPathComponent("mismatch.pdf")
         let scan = try Data(contentsOf: mixed)
         let lookup = RedactionSearch(source: scan, answers: Answers(), scans: [:])

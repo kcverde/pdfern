@@ -28,6 +28,26 @@ def make():
     mixed.showPage()
     mixed.save()
 
+    # A rotated, offset crop with overlapping marks. The second fixture deliberately
+    # changes physical units, which the restricted writer must reject.
+    page = Canvas(str(root / "offset-art.pdf"), pagesize=(300, 240), pageCompression=0)
+    page.setFillColorRGB(1, 0, 0)
+    page.rect(-18, 30, 78, 40, fill=1, stroke=0)
+    page.drawString(-9, 40, "PRIVATE")
+    page.setFillColorRGB(0, 0, 1)
+    page.rect(120, 110, 30, 20, fill=1, stroke=0)
+    page.linkURL("https://example.invalid/PRIVATE", (10, 40, 40, 54), relative=0)
+    page.showPage()
+    page.save()
+    offset = PdfWriter(clone_from=root / "offset-art.pdf")
+    leaf = offset.pages[0]
+    leaf.mediabox = RectangleObject((-40, -30, 260, 210))
+    leaf.cropbox = RectangleObject((-18, -10, 222, 190))
+    leaf.rotate(270)
+    offset.write(root / "offset.pdf")
+    leaf[Name("/UserUnit")] = Number(2)
+    offset.write(root / "unsupported.pdf")
+
     c = Canvas(str(root / "art.pdf"), pagesize=(360, 400), pageCompression=0)
     for i in range(4):
         c.setFillColorRGB(1, 0, 0)
@@ -122,6 +142,17 @@ def verify():
             for box in [(100, 178, 606, 574), (0, 710, 78, 912), (712, 700, 824, 792), (200, 46, 370, 112)]:
                 pic.paste("white", box)
             assert ImageChops.difference(pic, Image.new("RGB", pic.size, "white")).getbbox() is None, path
+    offset = PdfReader(root / "offset-copy.pdf", strict=True).pages[0]
+    assert not offset.annotations and not offset.extract_text()
+    assert b"PRIVATE" not in (root / "offset-copy.pdf").read_bytes()
+    pic = offset.images[0].image.convert("RGB").rotate(270, expand=True)
+    assert pic.size == (720, 600)
+    assert pic.crop((0, 356, 239, 484)).getbbox() is None
+    assert pic.getpixel((460, 210)) == (0, 0, 255)
+    pic.paste("white", (0, 350, 245, 490))
+    pic.paste("white", (410, 175, 510, 245))
+    assert ImageChops.invert(pic).getbbox() is None
+    print("Negative crop origin, overlapping masks and link removal passed.")
     check = PdfReader(root / "checked.pdf", strict=True)
     assert len(check.pages) == 2 and not any(p.extract_text() for p in check.pages)
     assert float(check.pages[0].mediabox.width) == 320.5

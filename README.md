@@ -4,7 +4,7 @@
 
 A native Mac PDF reader and editor with optional cloud reading tools. Fill in a document, close it mid-edit and come back later. Export a separate copy while keeping the original intact.
 
-**Milestone 6 · Sensitive exports evaluation** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
+**Milestone 7 · Release readiness** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
 Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses Apple Intelligence on supported Macs, checks suggestions against your selected sources and shows the evidence for review. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
@@ -16,10 +16,10 @@ Use full Xcode with the macOS 26 SDK or newer. The deployment target is macOS 14
 ./Scripts/prepare-pdf-tools.sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
-open release/PDFern-0.6.0.dmg
+open release/PDFern-0.7.0.dmg
 ```
 
-Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
+Quit PDFern before dragging the new copy into Applications. Local builds do not check for software updates. The separate [distribution workflow](Docs/Distribution.md) prepares signed updates and notarization. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
 
 ### Try the document tools
 
@@ -28,6 +28,10 @@ Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad
 | ⌘3 · Markup | Select text and apply a highlight, underline or strikeout. Drag for pen, arrows, lines and shapes. Click to place a note or text. Select a PDFern mark to move, resize, recolor or delete it. |
 | ⌘4 · Organize & Export | Add PDFs or images. Drag thumbnails or use Earlier and Later. Rotate, duplicate, delete, crop, insert a blank page or add a bookmark. Use a range like `1, 3-5` to extract pages. Copy or move pages between A and B to split or combine files. |
 | ⌘5 · Ask PDF | Search for local excerpts, or choose Apple Intelligence on supported Macs. Ask about a single-page selection or chosen pages. Click a source to return to its page. |
+| ⇧⌘F · Fill Form | Open the field editor. Use Tab and Shift-Tab to move between fields. |
+| ⌘7 · Autofill | Check detected fields, pick a profile and review suggested answers. |
+| ⇧⌘R · Review Answers | Jump between unresolved answers with ⌃⌘↑ and ⌃⌘↓. |
+| ⇧⌘S · Sign | Prepare a signature for explicit approval. |
 | ⌘6 · Open Beside | Choose another PDF. Click a pane or its title to target it. Zoom independently, enable Sync scroll, or separate the windows again. |
 
 Markup is part of the encrypted working copy. The page organizer is a temporary workspace. Save each assembled PDF before closing it. The original and the existing draft are unchanged. To start from images alone, choose **Create PDF from Images or Files** in Recents. Crops and markup never securely erase content.
@@ -36,7 +40,7 @@ For PDF output, choose Original, Balanced or Smaller and optionally require an o
 
 ### Redact · synthetic evaluation only
 
-**Do not use this feature to release sensitive material.** Independent security assessment is pending. The standard build supports staging and preview. To exercise the save step locally, run `./Scripts/build-reader.sh --evaluate-redaction` and open `release/PDFern-0.6.0-evaluation.dmg`. Both builds use the same local working copies.
+**Do not use this feature to release sensitive material.** The [independent security assessment](Docs/Redaction-assessment.md) is pending. The standard build supports staging and preview. To exercise the save step locally, run `./Scripts/build-reader.sh --evaluate-redaction` and open `release/PDFern-0.7.0-evaluation.dmg`. Both builds use the same local working copies.
 
 1. Open a fictional PDF and choose **Tools → Redact**. Select text and choose **Mark Selected Text**, draw a box, or press ⌘K in the panel to add one. Select a region in the list to move or resize it with the keyboard. Adding a region revokes any signature approval.
 2. **Find All** checks embedded text, annotations, field values and a fresh OCR pass over the visible pages. Check results individually with **Show**, **Mark** and **Skip**. The same text can appear twice. OCR marks entire lines. On supported Macs, **Suggest on This Page** uses Apple Intelligence locally. Both methods can miss sensitive content.
@@ -53,7 +57,11 @@ For OpenAI, Gemini or Anthropic, explicitly enable cloud requests, enter a suppo
 
 Choose **Autofill** in the toolbar or press **⌘7**. The separate **Review** button reopens existing suggestions. Select the profile and check **Match with**. Apple Intelligence is the default when available. Choose **Basic matching** for offline rules alone. A saved review is never silently recomputed after an update.
 
-PDFern reads date formats from the printed form, field hints and scanned labels. For a date that could mean either day/month or month/day, select the correct interpretation in Review. **Use today’s date** appears for recognized blank application or signing dates, including the line beside the signature on the Northbank samples. It uses the Mac’s current date only when clicked and never applies a signature.
+The field count excludes prefilled native values, recognized signature or consent fields and separate offers for today’s date. Choose **Add or Adjust Fields** to correct the current page. On long documents you can run a first pass before recognition finishes. A partial review covers only fields available at that point. Run Autofill again after scanning finishes to include the rest.
+
+For generically named fields, PDFern can recognize a printed caption above or to the left. Those matches need individual review. Two-part names and state/ZIP combinations can supply separate answers when individual values are missing. Check the order before confirming.
+
+PDFern reads date formats from the printed form, field hints and scanned labels. It accepts English and Spanish month names. Written month masks use English for YYYY and Spanish for AAAA. For a date that could mean either day/month or month/day, select the correct interpretation in Review. **Use today’s date** appears for recognized blank application or signing dates, including the line beside the signature on the Northbank samples. It uses the Mac’s current date only when clicked and never applies a signature.
 
 For a quick test, paste “Maya Chen born April 18 1991” and “I live on Garden Lane 8, 456, 12345 Sampleton” on separate lines in a fictional profile. On the Northbank form, check the date format, apartment and city. A postal code alone cannot establish a US state. Review the partial value before using it. Missing contact and plate details should remain blank.
 
@@ -63,7 +71,7 @@ For a quick test, paste “Maya Chen born April 18 1991” and “I live on Gard
    >
    > I live at 42 Cedar Lane, Portland, OR 97205.
 
-2. Save the profile. For a second address, enter “Street address: 18 Alder Road” in the one-off facts box. You can also add a reference PDF or image. Choose **Basic matching** to reproduce the rule-based example and click **Suggest Answers**.
+2. Save the profile. Expand **Supporting documents and notes**. For a second address, enter “Street address: 18 Alder Road” in the one-off facts box. You can also add a reference PDF or image. Choose **Basic matching** to reproduce the rule-based example and click **Suggest Answers**.
 3. Expect six ready answers, a choice between two addresses and a missing license plate. Choose an address, enter a fictional plate and accept the ready answers. Only confirmed suggestions are included in exported copies. An unfinished draft export prompts for confirmation.
 4. **Review Profile Updates** lets you append specific facts to your notes. Unchecked changes are skipped. A session-only source is excluded from profile learning. Accepted values remain part of the document.
 5. The signature button also works without Autofill. Type a name, draw or import dark ink on a light background. Preview the mark, click to place it, adjust its width and optionally include today’s date. Press **Apply to Page** for each placement. Saving a reusable mark to a profile is opt-in. Changing content removes prior approval, including after undo. These are visual marks, not certificate signatures.

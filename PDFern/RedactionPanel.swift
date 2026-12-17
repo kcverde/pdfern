@@ -1,3 +1,4 @@
+import CryptoKit
 import PDFKit
 import SwiftUI
 
@@ -80,7 +81,7 @@ struct RedactionPanel: View {
                         .font(.callout)
                 }
                 Text(
-                    "Check every result. OCR may miss text or mark an entire line. Hidden text can be misaligned."
+                    "Check each page. OCR can miss text or mark a whole line. Hidden text can be misaligned. Search does not cover every layer, attachment or form option."
                 )
                 .font(.callout)
                 if task != nil {
@@ -247,15 +248,37 @@ struct RedactionPanel: View {
     }
 }
 
-private actor ReviewRenderer {
-    private var pdf: PDFDocument?
+// Show the exact decoded raster, including every black edge, without asking PDFKit
+// to draw a fresh thumbnail. Fail closed if Core Graphics returns different pixels.
+actor ReviewRenderer {
+    private var document: CGPDFDocument?
+    private var copyID: UUID?
+
     func render(_ copy: RedactedPDF, page: Int) -> CGImage? {
-        guard !Task.isCancelled else { return nil }
-        if pdf == nil { pdf = PDFDocument(data: copy.bytes) }
+        guard !Task.isCancelled, copy.proofs.indices.contains(page) else { return nil }
+        if copy.id != copyID {
+            guard let source = CGDataProvider(data: copy.bytes as CFData) else { return nil }
+            document = CGPDFDocument(source)
+            copyID = copy.id
+        }
         let proof = copy.proofs[page]
-        let image = pdf?.page(at: page)?.thumbnail(
-            of: CGSize(width: proof.width, height: proof.height), for: .mediaBox)
-        return image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        var resources: CGPDFDictionaryRef?
+        var objects: CGPDFDictionaryRef?
+        var stream: CGPDFStreamRef?
+        var format = CGPDFDataFormat.raw
+        guard let dictionary = document?.page(at: page + 1)?.dictionary,
+            CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources), let resources,
+            CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects,
+            CGPDFDictionaryGetStream(objects, "I", &stream), let stream,
+            let data = CGPDFStreamCopyData(stream, &format), format == .raw,
+            CFDataGetLength(data) == proof.width * proof.height * 3,
+            Data(SHA256.hash(data: data as Data)) == proof.digest,
+            let provider = CGDataProvider(data: data)
+        else { return nil }
+        return CGImage(
+            width: proof.width, height: proof.height, bitsPerComponent: 8, bitsPerPixel: 24,
+            bytesPerRow: proof.width * 3, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: [],
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 }
 
@@ -264,7 +287,7 @@ struct RedactionReview: View {
     let editor: Editor
     @Environment(\.dismiss) private var dismiss
     @State private var page = 0
-    @State private var reviewed = Set<Int>()
+    @State private var approval = RedactionApproval()
     @State private var zoom: CGFloat = 1
     @State private var renderer = ReviewRenderer()
     @State private var rendered: (page: Int, image: NSImage)?
@@ -318,9 +341,9 @@ struct RedactionReview: View {
             Toggle(
                 "I checked page \(page+1)",
                 isOn: Binding(
-                    get: { reviewed.contains(page) },
+                    get: { approval.pages.contains(page) },
                     set: {
-                        if $0 { reviewed.insert(page) } else { reviewed.remove(page) }
+                        if image != nil { approval.set($0, page: page, for: copy) }
                     })
             ).disabled(image == nil)
             Text("Evaluation only. Independent security review is pending. Use synthetic documents.").bold()
@@ -336,11 +359,11 @@ struct RedactionReview: View {
                         Task {
                             defer { saving = false }
                             do {
-                                if try await editor.saveEvaluation(copy) { dismiss() }
+                                if try await editor.saveEvaluation(copy, approval: approval) { dismiss() }
                             } catch { self.error = error.localizedDescription }
                         }
                     }.disabled(
-                        reviewed.count != copy.proofs.count || image == nil || !editor.approvedCopy(copy))
+                        image == nil || !editor.approvedCopy(copy, approval: approval))
                 #else
                     Text("Saving is disabled in this build.")
                 #endif

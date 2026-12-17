@@ -3,6 +3,10 @@ import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if SIGNED_UPDATES
+    import Sparkle
+#endif
+
 // Block the window print action as well as a print shortcut routed to a nested PDFKit responder.
 private final class ReaderWindow: NSWindow {
     weak var workspace: ReadingWindow?
@@ -34,6 +38,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         withExtendedLifetime(delegate) { app.run() }
     }
 
+    #if SIGNED_UPDATES
+        let updates = SPUStandardUpdaterController(
+            startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
+    #endif
+
     private var windows: [NSWindow: ReadingWindow] = [:]
     private var gallery: NSWindow?
     private let history = RecentStore()
@@ -45,6 +54,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if SIGNED_UPDATES
+            if !isTesting { updates.startUpdater() }
+        #endif
         if windows.isEmpty && !isTesting { showRecents() }
     }
 

@@ -11,6 +11,24 @@ struct RasterProof {
     let digest: Data
 }
 
+struct RedactionApproval {
+    private var copyID: UUID?
+    private(set) var pages = Set<Int>()
+
+    mutating func set(_ checked: Bool, page: Int, for copy: RedactedPDF) {
+        guard copy.proofs.indices.contains(page) else { return }
+        if copyID != copy.id {
+            pages.removeAll()
+            copyID = copy.id
+        }
+        if checked { pages.insert(page) } else { pages.remove(page) }
+    }
+
+    func covers(_ copy: RedactedPDF) -> Bool {
+        copy.id == copyID && !pages.isEmpty && pages == Set(copy.proofs.indices)
+    }
+}
+
 struct RedactedPDF: Identifiable {
     let id = UUID()
     let bytes: Data

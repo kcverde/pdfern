@@ -101,5 +101,6 @@ Signing works independently of Autofill. A sign-only letter requires no profile 
 | 4 · Profile and review | Use prose and a reference to fill a form. Resolve a conflict and missing value. Approve a signature. Review proposed profile changes. |
 | 5 · Broader tools | Complete annotation and page operations, split view, compression, password handling, provider adapters and cited AI reading. |
 | 6 · Sensitive exports | Ship permanent redaction only after independent validation of realistic adversarial files. Test accessibility, migration and large-file performance. |
+| 7 · Release readiness | Improve form discovery, matching, date handling and keyboard review. Test mixed and adversarial documents. Prepare signing, notarization and opt-in updates. Keep sensitive exports gated pending independent security assessment. |
 
 Defer paragraph reflow, full content-stream editing, collaboration, hosted storage, certificate signing services, mobile versions and automation builders. These are separate product decisions.

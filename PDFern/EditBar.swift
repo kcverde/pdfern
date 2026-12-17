@@ -18,6 +18,7 @@ struct EditBar: View {
                         }
                         TextField("Type here", text: Binding(get: { editor.text }, set: editor.update))
                             .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel(editor.editingLabel)
                             .id(editor.target)
                             .focused($focused)
                             .task(id: editor.focus) {
@@ -56,7 +57,7 @@ struct EditBar: View {
                     Button("Review \(editor.pendingRegionLabel)") { editor.openInspector(.redact) }
                 } else if editor.review != nil {
                     Button("Review", systemImage: "checklist") { editor.openInspector(.review) }
-                        .help("Review saved answers")
+                        .help("Review saved answers (⇧⌘R)")
                 }
                 if editor.saveFailed {
                     Button("Retry Save") { editor.flush() }
@@ -97,11 +98,13 @@ struct EditTools: View {
             editor.inspector = nil
             editor.toggle()
         }
-        .help("Fill a text field or place text on a page").disabled(editor.hasRedactions)
+        .help("Fill a text field or place text on a page (⇧⌘F)").disabled(editor.hasRedactions)
         Button("Autofill") { editor.openInspector(.setup) }
-            .fixedSize().help("Suggest answers from a profile").disabled(editor.hasRedactions)
+            .accessibilityHint("Choose a profile to suggest answers. Command 7.")
+            .fixedSize().help("Suggest answers from a profile (⌘7)").disabled(editor.hasRedactions)
         Button("Sign", systemImage: "signature") { editor.openInspector(.sign) }
-            .labelStyle(.iconOnly).help("Sign document").disabled(editor.hasRedactions)
+            .labelStyle(.iconOnly).accessibilityLabel("Sign document").help("Sign document (⇧⌘S)").disabled(
+                editor.hasRedactions)
         Menu {
             Button("Searchable PDF…", action: editor.exportSearchable).disabled(editor.scans?.ready != true)
             Button("Editable PDF…") { editor.export(.editable) }.disabled(!editor.hasDraft)

@@ -1,7 +1,14 @@
 import AppKit
 
+#if SIGNED_UPDATES
+    import Sparkle
+#endif
+
 extension Application: NSMenuItemValidation {
     enum Command: String, CaseIterable {
+        case fill = "Fill Form"
+        case review = "Review Answers"
+        case sign = "Sign…"
         case autofill = "Autofill…"
         case redact = "Redact…"
         case markup = "Markup"
@@ -28,6 +35,9 @@ extension Application: NSMenuItemValidation {
 
         var key: String {
             switch self {
+            case .fill: "f"
+            case .review: "r"
+            case .sign: "s"
             case .autofill: "7"
             case .markup: "3"
             case .organize: "4"
@@ -74,11 +84,20 @@ extension Application: NSMenuItemValidation {
                 if command == .next || command == .previous {
                     item.keyEquivalentModifierMask = [.command, .option]
                 }
-                if command == .previousHit { item.keyEquivalentModifierMask = [.command, .shift] }
+                if [.previousHit, .fill, .review, .sign].contains(command) {
+                    item.keyEquivalentModifierMask = [.command, .shift]
+                }
             }
         }
         let app = menu("PDFern")
         add(app, "About PDFern", "", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        #if SIGNED_UPDATES
+            add(
+                app, "Check for Updates…", "", #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
+                target: updates)
+            add(app, "Automatically Check for Updates", "", #selector(toggleUpdateChecks), target: self)
+            add(app, "Automatically Download Updates", "", #selector(toggleUpdateDownloads), target: self)
+        #endif
         app.addItem(.separator())
         add(app, "Hide PDFern", "h", #selector(NSApplication.hide(_:)))
         add(app, "Quit PDFern", "q", #selector(NSApplication.terminate(_:)))
@@ -105,7 +124,12 @@ extension Application: NSMenuItemValidation {
         view.addItem(.separator())
         add(view, "Enter Full Screen", "f", #selector(NSWindow.toggleFullScreen(_:)))
         view.items.last?.keyEquivalentModifierMask = [.control, .command]
-        commands(menu("Tools"), [.autofill, .markup, .redact, .organize, .ask, .compare, .separate])
+        let tools = menu("Tools")
+        commands(tools, [.fill, .autofill, .review, .sign])
+        tools.addItem(.separator())
+        commands(tools, [.markup, .organize, .redact, .ask])
+        tools.addItem(.separator())
+        commands(tools, [.compare, .separate])
         let go = menu("Go")
         commands(go, [.back, .forward, .previous, .next, .first, .last])
         let window = menu("Window")
@@ -114,7 +138,30 @@ extension Application: NSMenuItemValidation {
         NSApp.windowsMenu = window
     }
 
+    #if SIGNED_UPDATES
+        @objc private func toggleUpdateChecks() {
+            let updater = updates.updater
+            if updater.automaticallyChecksForUpdates { updater.automaticallyDownloadsUpdates = false }
+            updater.automaticallyChecksForUpdates.toggle()
+        }
+        @objc private func toggleUpdateDownloads() {
+            if updates.updater.automaticallyChecksForUpdates {
+                updates.updater.automaticallyDownloadsUpdates.toggle()
+            }
+        }
+    #endif
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        #if SIGNED_UPDATES
+            if item.action == #selector(toggleUpdateChecks) {
+                item.state = updates.updater.automaticallyChecksForUpdates ? .on : .off
+                return true
+            }
+            if item.action == #selector(toggleUpdateDownloads) {
+                item.state = updates.updater.automaticallyDownloadsUpdates ? .on : .off
+                return updates.updater.automaticallyChecksForUpdates
+            }
+        #endif
         if item.action == #selector(undo(_:)) { return active?.editor?.canUndo == true }
         if item.action == #selector(redo(_:)) { return active?.editor?.canRedo == true }
         if item.action == #selector(exportPDF) {
@@ -126,7 +173,8 @@ extension Application: NSMenuItemValidation {
         switch command {
         case .redact:
             return reader.editor != nil && reader.document.allowsCopying && reader.document.allowsPrinting
-        case .autofill, .markup, .organize: return reader.editor?.hasRedactions == false
+        case .review: return reader.editor?.review != nil && reader.editor?.hasRedactions == false
+        case .fill, .sign, .autofill, .markup, .organize: return reader.editor?.hasRedactions == false
         case .ask:
             return reader.editor?.hasRedactions != true && !reader.document.isEncrypted
                 && reader.document.allowsCopying
@@ -150,6 +198,11 @@ extension Application: NSMenuItemValidation {
     @objc private func runCommand(_ item: NSMenuItem) {
         guard let reader = active, let command = Command(rawValue: item.title) else { return }
         switch command {
+        case .fill:
+            reader.editor?.inspector = nil
+            if reader.editor?.showing == false { reader.editor?.toggle() }
+        case .review: reader.editor?.openInspector(.review)
+        case .sign: reader.editor?.openInspector(.sign)
         case .autofill: reader.editor?.openInspector(.setup)
         case .redact: reader.editor?.openInspector(.redact)
         case .markup: reader.editor?.openInspector(.markup)

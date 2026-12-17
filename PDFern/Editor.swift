@@ -43,6 +43,7 @@ final class Editor {
     private var source: Data?
     private(set) var draft: Draft?
     private(set) var fields: [Field] = []
+    private var nativeTargets: [ReviewItem] = []
     private(set) var target: Target?
     private var baseline: Answers?
     private var originalRedo: [Answers] = []
@@ -109,11 +110,38 @@ final class Editor {
         }
         try Form.supported(clean, allowRotation: allowRotation)
         rotated = (0..<clean.pageCount).contains { clean.page(at: $0)?.rotation != 0 }
-        fields = Form.widgets(clean).compactMap { widget in
+        let widgets = Form.widgets(clean)
+        fields = widgets.compactMap { widget in
             guard let page = widget.page, let name = widget.fieldName else { return nil }
             let top = CGRect(
                 x: widget.bounds.minX - 2, y: widget.bounds.maxY, width: widget.bounds.width + 4, height: 20)
-            let printed = page.selection(for: top)?.string ?? ""
+            let above = page.selection(for: top)?.string ?? ""
+            let crop = page.bounds(for: .cropBox)
+            let previous =
+                page.annotations.filter {
+                    $0.type == "Widget" && $0.bounds.maxX <= widget.bounds.minX
+                        && $0.bounds.minY < widget.bounds.midY && $0.bounds.maxY > widget.bounds.midY
+                }.map { $0.bounds.maxX }.max() ?? crop.minX
+            let start = max(crop.minX, previous, widget.bounds.minX - 210)
+            let side = CGRect(
+                x: start, y: widget.bounds.minY + 2, width: max(0, widget.bounds.minX - 1 - start),
+                height: max(1, widget.bounds.height - 4)
+            ).intersection(crop)
+            let leftLabel =
+                side.isEmpty
+                ? "" : page.selection(for: side)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // A form may have a generic field name and a printed caption to the left.
+            // Retain only the field type and mask in the review, never the nearby page text.
+            let printed: String
+            if !Self.excluded(above), Attribute(label: above) == nil,
+                !FormDate.isToday(above, besideSignature: true),
+                Attribute(label: leftLabel) != nil || FormDate.isToday(leftLabel, besideSignature: true)
+                    || Self.excluded(leftLabel)
+            {
+                printed = leftLabel
+            } else {
+                printed = above
+            }
             let hint = widget.value(forAnnotationKey: .widgetTextLabelUI) as? String
             var besideSignature = false
             if [name, hint ?? "", printed].contains(where: { FormDate.isToday($0, besideSignature: true) }) {
@@ -132,6 +160,7 @@ final class Editor {
                 required: ((widget.value(forAnnotationKey: .widgetFieldFlags) as? NSNumber)?.intValue ?? 0) & 2
                     != 0, hint: hint, printed: printed, besideSignature: besideSignature)
         }
+        nativeTargets = buildNativeTargets()
         source = data
     }
 
@@ -170,7 +199,16 @@ final class Editor {
         }
     }
     var vault = ProfileVault.shared
-    var selectedReviewID: String?
+    var selectedReviewID: String? {
+        didSet { if oldValue != nil && selectedReviewID == nil && inspector == .review { clearIndicator() } }
+    }
+    func closeInspector() {
+        inspector = nil
+        view.window?.makeFirstResponder(view)
+    }
+    func escapeInspector() {
+        if inspector == .review && selectedReviewID != nil { selectedReviewID = nil } else { closeInspector() }
+    }
     var pendingMark: VisualSignature?
     private var markPreview: [PDFAnnotation] = []
     private var provisional = Set<String>()
@@ -898,6 +936,7 @@ final class Editor {
         if detached { view.window?.close() }
         source = nil
         fields = []
+        nativeTargets = []
     }
 
     func export(_ kind: ExportKind) {
@@ -983,8 +1022,80 @@ extension Editor {
         let answers: Answers
         let review: Review
         let editVersion: UUID
+        let partialScan: Bool
         let scanVersion: UUID?
         let documentID: ObjectIdentifier
+    }
+
+    private func buildNativeTargets() -> [ReviewItem] {
+        var items: [ReviewItem] = []
+        let groups = Dictionary(grouping: fields, by: \.id)
+        var seen = Set<String>()
+        for field in fields where seen.insert(field.id).inserted {
+            guard let group = groups[field.id] else { continue }
+            guard group.allSatisfy({ $0.value.isEmpty && !$0.requestsToday }) else { continue }
+            let hints = group.compactMap { $0.hint?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
+                !$0.isEmpty
+            }
+            guard !Self.excluded(field.id), !hints.contains(where: Self.excluded),
+                !group.contains(where: { Self.excluded($0.printed) })
+            else { continue }
+            let declared = Set(([field.id] + hints).compactMap(Attribute.init(label:)))
+            let printed = Set(group.compactMap { Attribute(label: $0.printed) })
+            let meanings = declared.union(printed)
+            let formats = Set(group.compactMap(\.format))
+            guard meanings.count <= 1, formats.count <= 1 else { continue }
+            let attribute = meanings.first
+            let hint = hints.first ?? ""
+            var item = ReviewItem(
+                id: field.id, label: attribute?.rawValue ?? (hint.isEmpty ? field.id : hint),
+                attribute: attribute,
+                page: field.page, bounds: field.bounds, overlay: nil,
+                required: group.contains(where: \.required))
+            item.dateFormat = formats.first
+            if declared.isEmpty && attribute != nil { item.reviewOnly = true }
+            items.append(item)
+        }
+        return items
+    }
+
+    private func targets(in next: inout Answers, saveLayout: Bool) -> [ReviewItem] {
+        var items = nativeTargets
+        if let scans {
+            for index in scans.pages.keys.sorted() {
+                guard let scan = scans.pages[index] else { continue }
+                let layout = next.layouts?[index] ?? scan.fields
+                if layout.isEmpty { continue }
+                if saveLayout {
+                    if next.layouts == nil { next.layouts = [:] }
+                    next.layouts?[index] = layout
+                }
+                for (offset, blank) in layout.enumerated() {
+                    let bounds = scan.pageRect(blank.unit)
+                    if next.overlays.contains(where: {
+                        $0.id != blank.id && $0.page == index && $0.bounds.intersects(bounds)
+                    }) {
+                        continue
+                    }
+                    let label = scan.label(above: blank) ?? ""
+                    if Self.excluded(label) || (blank.role == .date && scan.requestsToday(blank)) { continue }
+                    let attribute: Attribute? =
+                        blank.role == .date ? nil : Attribute(label: blank.role.rawValue)
+                    var item = ReviewItem(
+                        id: "scan-" + blank.id.uuidString,
+                        label: attribute?.rawValue ?? "Page \(index+1) · field \(offset+1)",
+                        attribute: attribute, page: index, bounds: bounds, overlay: blank.id, required: false)
+                    item.dateFormat = FormDate.mask(label)
+                    items.append(item)
+                }
+            }
+        }
+        return items
+    }
+
+    var detectedFieldCount: Int {
+        var snapshot = draft?.answers ?? Answers()
+        return targets(in: &snapshot, saveLayout: false).count
     }
 
     func prepareAutofill(profile: Profile, referenceIDs: Set<UUID>, session: [ReferenceFile], note: String)
@@ -992,6 +1103,7 @@ extension Editor {
     {
         guard !hasRedactions else { throw CopyError.pendingRedactions }
         try begin()
+        if scans?.running == true && review != nil { throw AutofillError.changed }
         guard vault.profile(profile.id)?.revision == profile.revision else { throw CopyError.staleProfile }
         finish()
         var next = draft?.answers ?? Answers()
@@ -1005,55 +1117,16 @@ extension Editor {
         let facts = LocalFacts.collect(
             profile, references: profile.references.filter { referenceIDs.contains($0.id) }, session: session,
             note: note)
-        var items: [ReviewItem] = []
-        var seen = Set<String>()
-        for field in fields where seen.insert(field.id).inserted {
-            let group = fields.filter { $0.id == field.id }
-            guard group.allSatisfy({ $0.value.isEmpty && !$0.requestsToday }) else { continue }
-            let hint = field.hint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !Self.excluded(field.id), !group.contains(where: { Self.excluded($0.hint ?? "") }) else {
-                continue
-            }
-            let attribute =
-                Attribute(label: field.id) ?? Attribute(label: hint)
-                ?? (FormDate.isBirth(field.printed) ? .birth : nil)
-            var item = ReviewItem(
-                id: field.id, label: attribute?.rawValue ?? (hint.isEmpty ? field.id : hint),
-                attribute: attribute,
-                page: field.page, bounds: field.bounds, overlay: nil,
-                required: group.contains(where: \.required))
-            item.dateFormat = field.format
-            items.append(item)
-        }
-        if let scans {
-            for index in scans.pages.keys.sorted() {
-                guard let scan = scans.pages[index] else { continue }
-                let layout = next.layouts?[index] ?? scan.fields
-                if layout.isEmpty { continue }
-                var layouts = next.layouts ?? [:]
-                layouts[index] = layout
-                next.layouts = layouts
-                for (offset, blank) in layout.enumerated() {
-                    let bounds = scan.pageRect(blank.unit)
-                    if next.overlays.contains(where: {
-                        $0.id != blank.id && $0.page == index && $0.bounds.intersects(bounds)
-                    }) {
-                        continue
-                    }
-                    let label = scan.label(above: blank) ?? ""
-                    if blank.role == .date && scan.requestsToday(blank) { continue }
-                    let attribute: Attribute? =
-                        blank.role == .date ? nil : Attribute(label: blank.role.rawValue)
-                    var item = ReviewItem(
-                        id: "scan-" + blank.id.uuidString,
-                        label: attribute?.rawValue ?? "Page \(index+1) · field \(offset+1)",
-                        attribute: attribute, page: index, bounds: bounds, overlay: blank.id, required: false)
-                    item.dateFormat = FormDate.mask(label)
-                    items.append(item)
-                }
-            }
-        }
+        var items = targets(in: &next, saveLayout: true)
         guard !items.isEmpty else { throw CopyError.noFields }
+        // A refresh must not silently erase accepted values or keep another person's
+        // answers when a field is unavailable (for example during an incomplete scan).
+        if let previous {
+            let ids = Set(items.map(\.id))
+            guard !previous.items.contains(where: { $0.confirmed && !$0.manual && !ids.contains($0.id) }) else {
+                throw AutofillError.unavailableFields
+            }
+        }
         let counts = Dictionary(grouping: items.compactMap(\.attribute), by: { $0 })
         for i in items.indices {
             let item = items[i]
@@ -1061,7 +1134,9 @@ extension Editor {
                 let repeated = (counts[key]?.count ?? 0) > 1
                 let partialPostal = key == .region && facts[key] == nil
                 let candidates = facts[partialPostal ? .postal : key] ?? []
-                items[i].reviewOnly = repeated || partialPostal || candidates.contains { $0.contextual == true }
+                items[i].reviewOnly =
+                    item.reviewOnly == true || repeated || partialPostal
+                    || candidates.contains { $0.contextual == true }
                 items[i].candidates = candidates.flatMap { fact -> [Evidence] in
                     var values = [fact.value]
                     if item.attribute == .birth, let mask = item.dateFormat {
@@ -1070,7 +1145,8 @@ extension Editor {
                     return values.map { value in
                         Evidence(
                             value: value, source: fact.source, excerpt: fact.excerpt,
-                            uncertain: fact.uncertain || values.count > 1 || partialPostal || repeated
+                            uncertain: fact.uncertain || item.reviewOnly == true || values.count > 1
+                                || partialPostal || repeated
                                 || item.overlay != nil || !fits(value, item),
                             temporary: fact.temporary)
                     }
@@ -1091,13 +1167,13 @@ extension Editor {
             items: items, profile: profile, referenceIDs: referenceIDs, session: session, note: note)
         return AutofillPlan(
             request: request, answers: next, review: proposed, editVersion: editVersion,
-            scanVersion: scans?.version,
+            partialScan: scans?.ready == false, scanVersion: scans?.version,
             documentID: ObjectIdentifier(self))
     }
 
     func validateAutofill(_ plan: AutofillPlan) throws {
         guard plan.documentID == ObjectIdentifier(self), view.document != nil, editVersion == plan.editVersion,
-            scans?.running != true, scans?.version == plan.scanVersion
+            plan.partialScan || scans?.running != true, scans?.version == plan.scanVersion
         else { throw AutofillError.changed }
         guard vault.profile(plan.review.profileID)?.revision == plan.review.revision else {
             throw CopyError.staleProfile
@@ -1116,11 +1192,16 @@ extension Editor {
             proposed.engine =
                 "\(engine) · \(count) fields matched by AI" + (plan.request.partial ? " · partial input" : "")
         }
+        if plan.partialScan {
+            proposed.engine =
+                (proposed.engine ?? "Basic matching") + " · partial scan. Run again after recognition."
+        }
         next.review = proposed
         commit(next)
         inspector = .review
+        announce("\(proposed.ready.count) ready, \(proposed.exceptions.count) need attention")
         selectedReviewID = proposed.exceptions.first?.id
-        if let item = proposed.exceptions.first { locate(item) }
+        if let item = proposed.exceptions.first { locate(item, announceField: false) }
     }
 
     nonisolated static func excluded(_ name: String) -> Bool {
@@ -1155,8 +1236,9 @@ extension Editor {
         }
     }
 
-    func locate(_ item: ReviewItem) {
+    func locate(_ item: ReviewItem, announceField: Bool = true) {
         selectedReviewID = item.id
+        if announceField { announce("\(item.label), page \(item.page+1), \(item.state.rawValue)") }
         guard let page = view.document?.page(at: item.page) else { return }
         indicate(page: item.page, bounds: item.bounds)
         view.go(to: item.bounds, on: page)
@@ -1723,13 +1805,14 @@ extension Editor {
         return copy
     }
 
-    func approvedCopy(_ copy: RedactedPDF) -> Bool {
-        !exporting && hasRedactions && regions == copy.regions && editVersion == copy.version
+    func approvedCopy(_ copy: RedactedPDF, approval: RedactionApproval) -> Bool {
+        approval.covers(copy) && !exporting && hasRedactions && regions == copy.regions
+            && editVersion == copy.version
     }
 
     #if DEBUG || REDACTION_EVALUATION
-        func saveEvaluation(_ copy: RedactedPDF) async throws -> Bool {
-            guard approvedCopy(copy) else {
+        func saveEvaluation(_ copy: RedactedPDF, approval: RedactionApproval) async throws -> Bool {
+            guard approvedCopy(copy, approval: approval) else {
                 throw CopyError.changed
             }
             let panel = NSSavePanel()
@@ -1738,12 +1821,12 @@ extension Editor {
             panel.message =
                 "For synthetic testing only. The original and working copy will retain their contents."
             guard panel.runModal() == .OK, let destination = panel.url else { return false }
-            guard approvedCopy(copy) else { throw CopyError.changed }
+            guard approvedCopy(copy, approval: approval) else { throw CopyError.changed }
             exporting = true
             let original = url
             defer { exporting = false }
             try await Task.detached(priority: .userInitiated) {
-                try PDFDestinationWriter.write(to: destination, original: original) {
+                try PDFDestinationWriter.write(to: destination, original: original, verifyStaging: true) {
                     try RasterVerifier.check(copy)
                     return copy.bytes
                 }

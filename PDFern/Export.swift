@@ -241,7 +241,23 @@ struct ExportJob {
 }
 
 enum PDFDestinationWriter {
-    static func write(to url: URL, original: URL?, render: () throws -> Data) throws {
+    static func verify(_ staged: URL, against bytes: Data) throws {
+        let handle = try FileHandle(forReadingFrom: staged)
+        defer { try? handle.close() }
+        var offset = bytes.startIndex
+        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+            try Task.checkCancellation()
+            guard chunk.count <= bytes.endIndex - offset, chunk == bytes[offset..<offset + chunk.count] else {
+                throw CopyError.invalidOutput
+            }
+            offset += chunk.count
+        }
+        guard offset == bytes.endIndex else { throw CopyError.invalidOutput }
+    }
+
+    static func write(to url: URL, original: URL?, verifyStaging: Bool = false, render: () throws -> Data)
+        throws
+    {
         guard url.isFileURL,
             url.resolvingSymlinksInPath().standardizedFileURL
                 != original?.resolvingSymlinksInPath().standardizedFileURL,
@@ -262,6 +278,7 @@ enum PDFDestinationWriter {
         try bytes.write(to: temporary, options: .withoutOverwriting)
         guard try currentDigest() == before
         else { throw CopyError.changed }
+        if verifyStaging { try verify(temporary, against: bytes) }
         guard renamex_np(temporary.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

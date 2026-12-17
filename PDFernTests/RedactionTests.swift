@@ -84,12 +84,20 @@ final class RedactionTests: XCTestCase {
             XCTAssertThrowsError(try ExportJob(source: input, draft: draft, kind: kind).render())
         }
         let copy = try await editor.prepareRedaction()
-        XCTAssertTrue(editor.approvedCopy(copy))
+        var approval = RedactionApproval()
+        XCTAssertFalse(editor.approvedCopy(copy, approval: approval))
+        let pixels = await ReviewRenderer().render(copy, page: 0)
+        XCTAssertEqual(pixels?.width, copy.proofs[0].width)
+        XCTAssertEqual(pixels?.height, copy.proofs[0].height)
+        approval.set(true, page: 0, for: copy)
+        XCTAssertTrue(editor.approvedCopy(copy, approval: approval))
+        let other = try await editor.prepareRedaction()
+        XCTAssertFalse(editor.approvedCopy(other, approval: approval))
         editor.undo()
-        XCTAssertFalse(editor.approvedCopy(copy))
+        XCTAssertFalse(editor.approvedCopy(copy, approval: approval))
         XCTAssertFalse(editor.hasRedactions)
         editor.undo(redo: true)
-        XCTAssertFalse(editor.approvedCopy(copy))
+        XCTAssertFalse(editor.approvedCopy(copy, approval: approval))
         editor.drawingRegion = true
         let page = try XCTUnwrap(reader.document.page(at: 0))
         let start = CGPoint(x: 240, y: 88)
@@ -107,6 +115,41 @@ final class RedactionTests: XCTestCase {
         let afterClear = try XCTUnwrap(store.restore())
         XCTAssertFalse(afterClear.0.answers.hasRedactions)
         XCTAssertTrue(afterClear.0.undo.last?.hasRedactions == true)
+    }
+
+    func testAllPagesRequiredAndStagingMustMatch() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("source.pdf")
+        let doc = PDFDocument()
+        for index in 0..<2 {
+            let page = PDFPage()
+            page.setBounds(CGRect(x: 0, y: 0, width: 150, height: 150), for: .mediaBox)
+            doc.insert(page, at: index)
+        }
+        let bytes = try XCTUnwrap(doc.dataRepresentation())
+        try bytes.write(to: url)
+        var draft = Draft(stamp: try SourceStamp(url), source: bytes)
+        draft.answers.redactions = [
+            RedactionRegion(page: 0, bounds: CGRect(x: 20, y: 20, width: 40, height: 30))
+        ]
+        let copy = try RedactedPDF.build(source: bytes, draft: draft, version: UUID())
+        var approval = RedactionApproval()
+        approval.set(true, page: 0, for: copy)
+        approval.set(true, page: 2, for: copy)
+        XCTAssertFalse(approval.covers(copy))
+        approval.set(true, page: 1, for: copy)
+        XCTAssertTrue(approval.covers(copy))
+        approval.set(false, page: 0, for: copy)
+        XCTAssertFalse(approval.covers(copy))
+
+        let staged = root.appendingPathComponent("staged.pdf")
+        try copy.bytes.write(to: staged)
+        try PDFDestinationWriter.verify(staged, against: copy.bytes)
+        for tampered in [copy.bytes.dropLast(), copy.bytes + Data([1]), Data([1]) + copy.bytes.dropFirst()] {
+            try tampered.write(to: staged)
+            XCTAssertThrowsError(try PDFDestinationWriter.verify(staged, against: copy.bytes))
+        }
     }
 
     func testFractionalEdgeAndMalformedGeometry() {
