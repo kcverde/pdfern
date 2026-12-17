@@ -6,7 +6,7 @@ A native Mac PDF reader and editor with optional cloud reading tools. Fill in a 
 
 **Milestone 5 · Document tools** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
-Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses local matching and shows the source of each proposed answer. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
+Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses Apple Intelligence on supported Macs, checks suggestions against your selected sources and shows the evidence for review. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
 ## Build and install
 
@@ -16,7 +16,7 @@ Use full Xcode with the macOS 26 SDK or newer. The deployment target is macOS 14
 ./Scripts/prepare-pdf-tools.sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
-open release/PDFern-0.5.0.dmg
+open release/PDFern-0.5.1.dmg
 ```
 
 Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
@@ -42,20 +42,26 @@ For OpenAI, Gemini or Anthropic, explicitly enable cloud requests, enter a suppo
 
 ### Try Autofill
 
+If a document already has a review, choose **Review → Run Autofill Again…**. Select the profile and check **Match with**. Apple Intelligence is the default when available. Choose **Basic matching** for offline rules alone. A saved review is never silently recomputed after an update.
+
+For a quick test, paste “Maya Chen born April 18 1991” and “I live on Garden Lane 8, 456, 12345 Sampleton” on separate lines in a fictional profile. On the Northbank form, check the date format, apartment and city. A postal code alone cannot establish a US state. Review the partial value before using it. Missing contact and plate details should remain blank.
+
 1. Open a fresh copy of the [fictional Northbank form](Reference/Northbank-Form.pdf). Click **Autofill → New Profile**. Name the profile Maya and paste these fictional notes.
 
    > I’m Maya Chen, born 03/18/1991. My email is maya@example.org and my phone number is (503) 555-0142.
    >
    > I live at 42 Cedar Lane, Portland, OR 97205.
 
-2. Save the profile. For a second address, enter “Street address: 18 Alder Road” in the one-off facts box. You can also add a reference PDF or image. Click **Suggest Answers**.
+2. Save the profile. For a second address, enter “Street address: 18 Alder Road” in the one-off facts box. You can also add a reference PDF or image. Choose **Basic matching** to reproduce the rule-based example and click **Suggest Answers**.
 3. Expect six ready answers, a choice between two addresses and a missing license plate. Choose an address, enter a fictional plate and accept the ready answers. Only confirmed suggestions are included in exported copies. An unfinished draft export prompts for confirmation.
 4. **Review Profile Updates** lets you append specific facts to your notes. Unchecked changes are skipped. A session-only source is excluded from profile learning. Accepted values remain part of the document.
 5. The signature button also works without Autofill. Type a name, draw or import dark ink on a light background. Preview the mark, click to place it, adjust its width and optionally include today’s date. Press **Apply to Page** for each placement. Saving a reusable mark to a profile is opt-in. Changing content removes prior approval, including after undo. These are visual marks, not certificate signatures.
 
 Profiles are encrypted with a local Keychain key. Attaching a reference stores its extracted text and page numbers, not the original file. Reattach a file to refresh it. References support unencrypted, copyable PDFs of up to 50 pages or common image formats, up to 30 MB each. Drafts have their own encrypted history. Deleting a profile does not erase existing drafts or exported documents.
 
-Matching recognizes common field names and explicit facts, including labeled lines. It does not interpret arbitrary instructions. Use manual review for multi-person forms, unusual formats and uncertain readings. Scanned suggestions always need individual confirmation.
+AI-only suggestions require individual confirmation. A sparkle identifies matches the model found in the selected text. Rules also run locally, and a model agreeing with a ready rule-based answer does not change its status. Blue previews are provisional. A matching excerpt proves the text is present, but you still need to check the person, field and date. Scanned suggestions always need individual confirmation.
+
+For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Anthropic, and enter a model ID and your own API key or use a key saved in Ask. **Review Request** starts with no source lines checked. Select only the lines to share and inspect the field labels, instructions and source text before **Send Once**. Provider charges and data policies apply. The model sees no PDF files or saved signatures. Unchecked lines can still supply local rule-based answers. Turning on cloud access does not change the default Autofill provider.
 
 ### Try a working copy
 

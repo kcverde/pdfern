@@ -29,7 +29,9 @@ enum Provider: String, CaseIterable {
     case anthropic = "Anthropic"
     var cloud: Bool { self != .device && self != .excerpts }
 
-    func request(prompt: String, model: String, key: String) throws -> URLRequest {
+    func request(prompt: String, model: String, key: String, instructions: String = ReadingRequest.instructions)
+        throws -> URLRequest
+    {
         guard cloud, model.range(of: #"^[a-zA-Z0-9._-]{1,120}$"#, options: .regularExpression) != nil else {
             throw AskError.invalid
         }
@@ -42,14 +44,14 @@ enum Provider: String, CaseIterable {
             url = "https://api.openai.com/v1/responses"
             headers = ["Authorization": "Bearer " + key]
             body = [
-                "model": model, "store": false, "instructions": ReadingRequest.instructions, "input": prompt,
+                "model": model, "store": false, "instructions": instructions, "input": prompt,
                 "max_output_tokens": 2000,
             ]
         case .gemini:
             url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
             headers = ["x-goog-api-key": key]
             body = [
-                "system_instruction": ["parts": [["text": ReadingRequest.instructions]]],
+                "system_instruction": ["parts": [["text": instructions]]],
                 "contents": [["role": "user", "parts": [["text": prompt]]]],
                 "generationConfig": ["responseMimeType": "application/json", "maxOutputTokens": 2000],
             ]
@@ -57,7 +59,7 @@ enum Provider: String, CaseIterable {
             url = "https://api.anthropic.com/v1/messages"
             headers = ["x-api-key": key, "anthropic-version": "2026-10-21"]
             body = [
-                "model": model, "max_tokens": 1600, "system": ReadingRequest.instructions,
+                "model": model, "max_tokens": 1600, "system": instructions,
                 "messages": [["role": "user", "content": prompt]],
             ]
         default: throw AskError.offline
@@ -301,9 +303,18 @@ final class CloudAccess {
         self.configuration = configuration
     }
     func send(_ approved: ReadingRequest, key: String) async throws -> ReadingAnswer {
-        guard enabled, approved.provider.cloud else { throw AskError.offline }
+        let text = try await complete(
+            provider: approved.provider, model: approved.model, key: key,
+            instructions: ReadingRequest.instructions, prompt: approved.prompt)
+        return try approved.checked(text)
+    }
+
+    func complete(provider: Provider, model: String, key: String, instructions: String, prompt: String)
+        async throws -> String
+    {
+        guard enabled, provider.cloud else { throw AskError.offline }
         try Task.checkCancellation()
-        let request = try approved.provider.request(prompt: approved.prompt, model: approved.model, key: key)
+        let request = try provider.request(prompt: prompt, model: model, key: key, instructions: instructions)
         if session == nil {
             let config = configuration()
             config.urlCache = nil
@@ -316,6 +327,6 @@ final class CloudAccess {
         try Task.checkCancellation()
         guard enabled, let response = response as? HTTPURLResponse else { throw AskError.offline }
         guard response.statusCode == 200 else { throw AskError.service(response.statusCode) }
-        return try approved.checked(approved.provider.response(data))
+        return try provider.response(data)
     }
 }

@@ -49,3 +49,9 @@ Gemini 4 Neon reviewed markup, organization, split view and Ask. The review iden
 The organizer transforms widgets as a group for each source and independent duplicate. The tests exercise reordered shared widgets with fractional crop coordinates, separate fields on duplicated pages and rejection of incomplete linked widget families. Additional tests cover markup history, signature invalidation, encrypted output and a hosted split window. A simulated provider verified that the default offline gate blocks requests. The local Apple model returned an exact quote and page in a synthetic guided-generation check. Cloud API formats were tested with fixtures, without live paid requests.
 
 Remaining checks include physical gestures, native file dialogs and Keychain interaction on the installed build, Intel hardware, older macOS, large batches, and live provider accounts. Page assembly should be reviewed before relying on complex forms or document navigation.
+
+## AI Autofill review
+
+Gemini 4 Neon reviewed the 0.5.1 Autofill flow. Changes following review included separating document edits from save callbacks, checking recognition revisions, preventing duplicate cloud sends, excluding unlabeled scans and sensitive fields, and matching complete spans rather than substrings inside contact details. AI-only matches remain individually reviewable and never enable bulk acceptance. A partial postcode for a combined State and ZIP field stays in the review panel.
+
+Two Apple Intelligence tests ran on this Mac using fictional data. One covered a bare name, a written birth date and an address with the postal code before the city. The second matched a name and city in prose that the rule-based matcher could not parse. Separate tests exercised rejected fabricated values, unselected source IDs, changed documents, cancellation, cleared previews, private session evidence, legacy review decoding and the three cloud request formats. No live cloud accounts were used.

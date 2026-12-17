@@ -8,6 +8,7 @@ final class ScanIndex {
     private(set) var pages: [Int: ScanPage] = [:]
     private(set) var failures: Set<Int> = []
     private(set) var running = false
+    private(set) var version = UUID()
     private(set) var digest: Data?
     var pending: Int { count - pages.count - failures.count }
     var ready: Bool { pages.count == count && digest != nil }
@@ -28,6 +29,7 @@ final class ScanIndex {
     }
 
     func start(language: ScanLanguage) {
+        version = UUID()
         task?.cancel()
         cache[self.language] = pages
         self.language = language

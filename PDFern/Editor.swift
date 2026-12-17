@@ -12,6 +12,7 @@ final class Editor {
         let limit: Int
         let font: NSFont?
         let required: Bool
+        let hint: String?
     }
     enum Target: Hashable {
         case field(String)
@@ -32,6 +33,7 @@ final class Editor {
     private var annotations: [UUID: PDFAnnotation] = [:]
     private var timer: Task<Void, Never>?
     private var revision = 0
+    private(set) var editVersion = UUID()
     private var didSubmit = false
     private(set) var dirty = false
     private(set) var saveFailed = false
@@ -95,7 +97,7 @@ final class Editor {
                 id: name, page: clean.index(for: page), bounds: widget.bounds,
                 value: widget.widgetStringValue ?? "", limit: widget.maximumLength, font: widget.font,
                 required: ((widget.value(forAnnotationKey: .widgetFieldFlags) as? NSNumber)?.intValue ?? 0) & 2
-                    != 0)
+                    != 0, hint: widget.value(forAnnotationKey: .widgetTextLabelUI) as? String)
         }
         source = data
     }
@@ -514,7 +516,7 @@ final class Editor {
         case .text(let id):
             let item = baseline?.overlays.first { $0.id == id } ?? pending
             if let item { indicate(page: item.page, bounds: item.bounds) }
-            text = item?.text ?? ""
+            text = proposal("scan-" + id.uuidString) ?? item?.text ?? ""
         }
         if case .field(let name) = selection, let proposed = proposal(name) { text = proposed }
         focus += 1
@@ -582,7 +584,7 @@ final class Editor {
             case .text(let id): return item.overlay == id
             }
         }), let previous = baseline.review?.items[i],
-            input != previous.value(in: baseline) || (input.isEmpty && previous.state == .ready)
+            input != previous.value(in: baseline) || (input.isEmpty && previous.previewValue != nil)
         {
             next.review?.items[i].manual = !input.isEmpty
             next.review?.items[i].fromTemporary =
@@ -652,18 +654,23 @@ final class Editor {
     }
 
     func proposal(_ id: String) -> String? {
-        guard reviewIsCurrent, let item = review?.items.first(where: { $0.id == id }), item.state == .ready
+        guard reviewIsCurrent, let item = review?.items.first(where: { $0.id == id }),
+            let value = item.previewValue, fits(value, item)
         else { return nil }
-        return item.candidates.first?.value
+        return value
     }
 
     private func refresh() {
         if pendingMark != nil { clearMarkPreview() }
         guard let pdf = view.document else { return }
         var answers = draft?.answers ?? Answers()
-        if reviewIsCurrent, let ready = answers.review?.ready {
+        var proposedIDs = Set<String>()
+        if reviewIsCurrent, let ready = answers.review?.items {
             for item in ready where item.value(in: answers).isEmpty {
-                if let value = item.candidates.first?.value { item.put(value, in: &answers) }
+                if let value = item.previewValue, fits(value, item) {
+                    proposedIDs.insert(item.id)
+                    item.put(value, in: &answers)
+                }
             }
         }
         var changed = Set<Int>()
@@ -675,7 +682,7 @@ final class Editor {
             else { continue }
             let value = answers.fields[field.id] ?? field.value
             if review != nil || provisional.contains(field.id) {
-                let ready = proposal(field.id) != nil
+                let ready = proposedIDs.contains(field.id)
                 if ready && !provisional.contains(field.id) {
                     if let original = widget.fontColor { originalColors[field.id] = original }
                 }
@@ -690,7 +697,7 @@ final class Editor {
                 changed.insert(field.page)
             }
         }
-        provisional = reviewIsCurrent ? Set(review?.ready.map(\.id) ?? []) : []
+        provisional = proposedIDs
         for annotation in annotations.values {
             if let page = annotation.page {
                 changed.insert(pdf.index(for: page))
@@ -700,6 +707,9 @@ final class Editor {
         annotations.removeAll()
         for item in answers.overlays {
             let annotation = Form.overlay(item)
+            if provisional.contains("scan-" + item.id.uuidString) {
+                annotation.fontColor = NSColor(srgbRed: 0.13, green: 0.33, blue: 0.77, alpha: 1)
+            }
             annotation.isReadOnly = true
             annotations[item.id] = annotation
             pdf.page(at: item.page)?.addAnnotation(annotation)
@@ -746,6 +756,7 @@ final class Editor {
     }
 
     private func schedule() {
+        editVersion = UUID()
         if !didSubmit, let draft, draft.signatures?.isEmpty != false, draft.answers == Answers(),
             draft.undo.isEmpty, draft.redo.isEmpty
         {
@@ -797,6 +808,7 @@ final class Editor {
     }
 
     func discard() throws {
+        editVersion = UUID()
         timer?.cancel()
         timer = nil
         revision += 1
@@ -884,6 +896,23 @@ extension Editor {
     func propose(profile: Profile, referenceIDs: Set<UUID>, session: [ReferenceFile] = [], note: String = "")
         throws
     {
+        let plan = try prepareAutofill(
+            profile: profile, referenceIDs: referenceIDs, session: session, note: note)
+        try applyAutofill(plan, matches: [], included: [], engine: nil)
+    }
+
+    struct AutofillPlan {
+        let request: AutofillRequest
+        let answers: Answers
+        let review: Review
+        let editVersion: UUID
+        let scanVersion: UUID?
+        let documentID: ObjectIdentifier
+    }
+
+    func prepareAutofill(profile: Profile, referenceIDs: Set<UUID>, session: [ReferenceFile], note: String)
+        throws -> AutofillPlan
+    {
         try begin()
         guard vault.profile(profile.id)?.revision == profile.revision else { throw CopyError.staleProfile }
         finish()
@@ -903,12 +932,20 @@ extension Editor {
         for field in fields where seen.insert(field.id).inserted {
             let group = fields.filter { $0.id == field.id }
             guard group.allSatisfy({ $0.value.isEmpty }) else { continue }
-            let attribute = Attribute(label: field.id)
-            guard attribute != nil || !Self.excluded(field.id) else { continue }
-            let item = ReviewItem(
-                id: field.id, label: attribute?.rawValue ?? field.id, attribute: attribute,
+            let hint = field.hint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !Self.excluded(field.id), !group.contains(where: { Self.excluded($0.hint ?? "") }) else {
+                continue
+            }
+            let attribute = Attribute(label: field.id) ?? Attribute(label: hint)
+            var item = ReviewItem(
+                id: field.id, label: attribute?.rawValue ?? (hint.isEmpty ? field.id : hint),
+                attribute: attribute,
                 page: field.page, bounds: field.bounds, overlay: nil,
                 required: group.contains(where: \.required))
+            item.dateFormat = ["MM/DD/YYYY", "DD/MM/YYYY", "YYYY-MM-DD"].first {
+                let format = $0.filter(\.isLetter)
+                return [hint, field.id].contains { $0.uppercased().filter(\.isLetter).contains(format) }
+            }
             items.append(item)
         }
         if let scans {
@@ -943,10 +980,15 @@ extension Editor {
             let item = items[i]
             if let key = item.attribute {
                 let repeated = (counts[key]?.count ?? 0) > 1
-                items[i].candidates = (facts[key] ?? []).map { fact in
-                    Evidence(
-                        value: fact.value, source: fact.source, excerpt: fact.excerpt,
-                        uncertain: fact.uncertain || repeated || item.overlay != nil || !fits(fact.value, item),
+                let partialPostal = key == .region && facts[key] == nil
+                let candidates = facts[partialPostal ? .postal : key] ?? []
+                items[i].reviewOnly = repeated || partialPostal || candidates.contains { $0.contextual == true }
+                items[i].candidates = candidates.map { fact in
+                    let value = item.formatted(fact.value)
+                    return Evidence(
+                        value: value, source: fact.source, excerpt: fact.excerpt,
+                        uncertain: fact.uncertain || partialPostal || repeated || item.overlay != nil
+                            || !fits(value, item),
                         temporary: fact.temporary)
                 }
             }
@@ -959,19 +1001,65 @@ extension Editor {
                 items[i].skipped = true
             }
         }
-        next.review = Review(
+        let proposed = Review(
             profileID: profile.id, revision: profile.revision, name: profile.name, items: items)
-        commit(next)
-        inspector = .review
-        selectedReviewID = review?.exceptions.first?.id
-        if let item = review?.exceptions.first { locate(item) }
+        let request = AutofillRequest(
+            items: items, profile: profile, referenceIDs: referenceIDs, session: session, note: note)
+        return AutofillPlan(
+            request: request, answers: next, review: proposed, editVersion: editVersion,
+            scanVersion: scans?.version,
+            documentID: ObjectIdentifier(self))
     }
 
-    private static func excluded(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        return ["sign", "initial", "declaration", "certif", "consent", "agree", "optin", "password"].contains {
-            lower.contains($0)
+    func validateAutofill(_ plan: AutofillPlan) throws {
+        guard plan.documentID == ObjectIdentifier(self), view.document != nil, editVersion == plan.editVersion,
+            scans?.running != true, scans?.version == plan.scanVersion
+        else { throw AutofillError.changed }
+        guard vault.profile(plan.review.profileID)?.revision == plan.review.revision else {
+            throw CopyError.staleProfile
         }
+    }
+
+    func applyAutofill(_ plan: AutofillPlan, matches: [FieldMatch], included: Set<Int>, engine: String?) throws
+    {
+        try Task.checkCancellation()
+        try validateAutofill(plan)
+        var next = plan.answers
+        var proposed = plan.review
+        if let engine {
+            plan.request.merge(matches, into: &proposed.items, including: included, engine: engine)
+            let count = proposed.items.filter { $0.candidates.contains { $0.model != nil } }.count
+            proposed.engine =
+                "\(engine) · \(count) fields matched by AI" + (plan.request.partial ? " · partial input" : "")
+        }
+        next.review = proposed
+        commit(next)
+        inspector = .review
+        selectedReviewID = proposed.exceptions.first?.id
+        if let item = proposed.exceptions.first { locate(item) }
+    }
+
+    nonisolated static func excluded(_ name: String) -> Bool {
+        let separated = name.replacingOccurrences(
+            of: #"([a-z])([A-Z])"#, with: "$1 $2", options: .regularExpression
+        )
+        .replacingOccurrences(of: #"([A-Z])([A-Z][a-z])"#, with: "$1 $2", options: .regularExpression)
+        let words = separated.folding(
+            options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US")
+        )
+        .split(whereSeparator: { !$0.isLetter }).map(String.init)
+        let protected = Set([
+            "ssn", "cvv", "cvc", "pin", "firma", "firmar", "secret", "initial", "initials", "sign", "signed",
+            "consent", "agree", "acepto", "swear", "attest", "acknowledge",
+        ])
+        if !protected.isDisjoint(with: words) { return true }
+        let compact = words.joined()
+        return [
+            "signature", "declaration", "declaracion", "certif", "consent", "agreement", "optin", "optout",
+            "password", "autoriz", "contrasena", "passcode", "cardnumber", "socialsecurity", "pinentry",
+            "creditcard",
+            "signhere", "esign", "signer", "initials", "datesigned", "firmaal", "numerodetarjeta",
+        ].contains { compact.contains($0) }
     }
 
     private func fits(_ value: String, _ item: ReviewItem) -> Bool {

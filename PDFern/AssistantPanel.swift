@@ -80,18 +80,18 @@ private struct ProfileChooser: View {
     @State private var note = ""
     @State private var editing: Profile?
     @State private var busy = false
+    @State private var processing = false
     private var profile: Profile? { editor.vault.profile(selected) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Label("On this Mac", systemImage: "lock").foregroundStyle(.secondary)
-                Text("Choose whose details to use. PDFern matches common labels and explicit facts locally.")
+                Text("Choose a profile. Review the sources before accepting answers.")
                     .font(.callout)
                 Picker("Profile", selection: $selected) {
                     Text("Choose a profile…").tag(nil as UUID?)
                     ForEach(editor.vault.profiles) { person in Text(person.name).tag(Optional(person.id)) }
-                }.disabled(busy)
+                }.disabled(busy || processing)
                     .onChange(of: selected) {
                         references = []
                         session = []
@@ -100,32 +100,40 @@ private struct ProfileChooser: View {
                 HStack {
                     Button("New Profile…") { editing = Profile() }
                     if let profile { Button("Edit Profile…") { editing = profile } }
-                }.disabled(busy)
+                }.disabled(busy || processing)
                 if let profile {
                     Divider()
-                    Text("Supporting documents").fontWeight(.semibold)
-                    ForEach(profile.references) { ref in
-                        Toggle(
-                            ref.name,
-                            isOn: Binding(
-                                get: { references.contains(ref.id) },
-                                set: { include in
-                                    if include { references.insert(ref.id) } else { references.remove(ref.id) }
-                                }))
-                    }
-                    ForEach(session) { file in
-                        HStack {
-                            Text(file.name).lineLimit(1)
-                            Spacer()
-                            Button("Remove", systemImage: "xmark") { session.removeAll { $0.id == file.id } }
-                                .labelStyle(.iconOnly)
+                    Group {
+                        Text("Supporting documents").fontWeight(.semibold)
+                        ForEach(profile.references) { ref in
+                            Toggle(
+                                ref.name,
+                                isOn: Binding(
+                                    get: { references.contains(ref.id) },
+                                    set: { include in
+                                        if include {
+                                            references.insert(ref.id)
+                                        } else {
+                                            references.remove(ref.id)
+                                        }
+                                    }))
                         }
-                    }
-                    ReferenceButton(title: "Add for This Session…", files: $session, busy: $busy)
-                    Text("Only accepted values from session files are saved in this draft.").font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("One-off facts, e.g. My plate is ABC 123.", text: $note, axis: .vertical)
-                        .lineLimit(2...5)
+                        ForEach(session) { file in
+                            HStack {
+                                Text(file.name).lineLimit(1)
+                                Spacer()
+                                Button("Remove", systemImage: "xmark") {
+                                    session.removeAll { $0.id == file.id }
+                                }
+                                .labelStyle(.iconOnly)
+                            }
+                        }
+                        ReferenceButton(title: "Add for This Session…", files: $session, busy: $busy)
+                        Text("Only accepted values from session files are saved in this draft.").font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("One-off facts, e.g. My plate is ABC 123.", text: $note, axis: .vertical)
+                            .lineLimit(2...5)
+                    }.disabled(processing)
                     if editor.review != nil {
                         Text("Running Autofill again replaces previous automatic answers. Manual entries stay.")
                             .foregroundStyle(.secondary)
@@ -136,12 +144,11 @@ private struct ProfileChooser: View {
                     if editor.scans?.running == true {
                         Text("Recognizing scanned fields…").foregroundStyle(.secondary)
                     }
-                    Button("Suggest Answers") {
-                        do {
-                            try editor.propose(
-                                profile: profile, referenceIDs: references, session: session, note: note)
-                        } catch { editor.message = error.localizedDescription }
-                    }.buttonStyle(.borderedProminent).disabled(busy || editor.scans?.running == true)
+                    AutofillControls(
+                        editor: editor, profile: profile, references: references, session: session, note: note,
+                        processing: $processing
+                    )
+                    .id(profile.id).disabled(busy)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
         }.sheet(item: $editing) { item in
@@ -239,8 +246,9 @@ private struct ReviewPanel: View {
                 HStack {
                     Label(review.name, systemImage: "person.circle").fontWeight(.semibold)
                     Spacer()
-                    Button("Change…") { editor.openInspector(.setup) }
+                    Button("Run Autofill Again…") { editor.openInspector(.setup) }
                 }
+                Text(review.engine ?? "Basic matching").font(.caption).foregroundStyle(.secondary)
                 if !editor.reviewIsCurrent && !review.pending.isEmpty {
                     Text("Profile changed. Refresh Autofill before using these sources.").foregroundStyle(
                         .orange)
@@ -311,8 +319,9 @@ private struct AnswerRow: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
             if !answer.isEmpty {
-                Text(answer).foregroundStyle(item.state == .ready ? Color.accentColor : .primary).textSelection(
-                    .enabled)
+                Text(verbatim: answer).foregroundStyle(item.previewValue != nil ? Color.accentColor : .primary)
+                    .textSelection(
+                        .enabled)
             }
             if editor.selectedReviewID == item.id {
                 Text("Page \(item.page+1)" + (item.required ? " · Required" : "")).font(.caption)
@@ -322,7 +331,14 @@ private struct AnswerRow: View {
                 }
                 ForEach(item.candidates) { fact in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(fact.source).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: fact.source).font(.caption).foregroundStyle(.secondary)
+                        if let model = fact.model {
+                            Label(model, systemImage: "sparkles").font(.caption)
+                        }
+                        if item.attribute == .region && !fact.value.contains(where: \.isLetter) {
+                            Text("Postal code only. Check whether a state is needed.").font(.caption)
+                                .foregroundStyle(.orange)
+                        }
                         Text(fact.excerpt).textSelection(.enabled).font(.callout)
                         Button(item.chosen == fact.id ? "Selected · \(fact.value)" : "Use \(fact.value)") {
                             resolve(.source(fact.id))
@@ -332,18 +348,28 @@ private struct AnswerRow: View {
                 }
                 TextField("Enter answer", text: $input).onSubmit {
                     if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        resolve(.manual(input))
+                        confirmInput()
                     }
                 }
                 .onChange(of: answer, initial: true) { input = answer }
                 HStack {
-                    Button("Confirm") { resolve(.manual(input)) }.disabled(
+                    Button("Confirm") { confirmInput() }.disabled(
                         input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button(item.required ? "Skip for draft" : "Leave blank") { resolve(.skip) }
                 }
             }
         }
     }
+    private func confirmInput() {
+        if let value = item.previewValue, input == value,
+            let fact = item.candidates.first(where: { $0.value == value })
+        {
+            resolve(.source(fact.id))
+        } else {
+            resolve(.manual(input))
+        }
+    }
+
     private func resolve(_ choice: Editor.Resolution) {
         do { try editor.resolve(item.id, choice) } catch { editor.message = error.localizedDescription }
     }
