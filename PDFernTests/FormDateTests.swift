@@ -142,27 +142,36 @@ final class FormDateTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        let host = NSHostingView(
+            rootView: DropZone(open: { _ in }) {
+                ReaderScreen(reader: reader, recents: {}, choose: {})
+                    .background(Color(nsColor: .windowBackgroundColor))
+            })
         window.contentView = host
         window.orderFront(nil)
         defer {
             window.close()
             reader.close()
         }
-        for width: CGFloat in [1040, 660] {
-            window.setContentSize(NSSize(width: width, height: 720))
-            try await Task.sleep(for: .milliseconds(150))
-            let toolbar = CGRect(
-                x: 0, y: host.isFlipped ? 0 : host.bounds.height - 90, width: width, height: 90)
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: toolbar))
-            host.cacheDisplay(in: toolbar, to: bitmap)
-            let request = VNRecognizeTextRequest()
-            request.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
-            let labels = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
-                separator: " ")
-            XCTAssertTrue(labels.contains("Autofill"), "Buttons at \(width) · \(labels)")
-            XCTAssertTrue(labels.contains("Review"), "Buttons at \(width) · \(labels)")
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            window.appearance = try XCTUnwrap(NSAppearance(named: appearance))
+            for width: CGFloat in [1040, 660] {
+                window.setContentSize(NSSize(width: width, height: 720))
+                try await Task.sleep(for: .milliseconds(150))
+                let toolbar = CGRect(
+                    x: 0, y: host.isFlipped ? 0 : host.bounds.height - 90, width: width, height: 90)
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: toolbar))
+                host.cacheDisplay(in: toolbar, to: bitmap)
+                let request = VNRecognizeTextRequest()
+                request.usesLanguageCorrection = false
+                let image = try XCTUnwrap(bitmap.cgImage)
+                try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                let labels = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
+                    separator: " ")
+                let context = "Buttons at \(width) in \(appearance.rawValue) · \(labels)"
+                XCTAssertTrue(labels.contains("Autofill"), context)
+                XCTAssertTrue(labels.contains("Review"), context)
+            }
         }
     }
 }

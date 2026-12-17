@@ -10,7 +10,6 @@ struct DropZone<Content: View>: View {
         content()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
-            .tint(Color(red: 0.19, green: 0.37, blue: 0.8))
             .overlay {
                 if targeted {
                     RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor, lineWidth: 3)
