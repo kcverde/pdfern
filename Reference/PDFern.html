@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PDFern · Form review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+#ink{container-type:inline-size;font:13px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;letter-spacing:-.13px;color-scheme:light dark}
+#ink .app{--bg:light-dark(#fafafc,#24262c);--text:light-dark(#20232a,#f3f4f8);--sub:light-dark(#656974,#b7bbc7);--edge:light-dark(#dedfe4,#ffffff20);--sheet:light-dark(white,#33353d);--accent:light-dark(#325bcb,#a6beff);--tint:light-dark(#e9efff,#304472);--well:light-dark(#e7e8eb,#15161a);--green:light-dark(#19795c,#71d4b8);--amber:light-dark(#995708,#ffca79);background:var(--bg);color:var(--text);border-radius:16px;overflow:hidden;border:1px solid var(--edge);box-shadow:0 2px 6px #0001;position:relative}
+#ink [hidden]{display:none!important}
+#ink button,#ink input,#ink textarea{font:inherit;letter-spacing:inherit;color:inherit}
+#ink button{display:inline-flex;justify-content:center;align-items:center;gap:6px;border:0;border-radius:7px;background:transparent;padding:6px 8px;cursor:pointer;white-space:nowrap;line-height:1.35}
+#ink button:hover{background:color-mix(in srgb,var(--sub) 12%,transparent)}
+#ink button:focus-visible,#ink input:focus-visible,#ink textarea:focus-visible{outline:2px solid #5689fb;outline-offset:1px}
+#ink button:disabled{opacity:.5;cursor:default}
+#ink .ic{display:block;width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#ink header,#ink .row,#ink .group,#ink .foot{display:flex;align-items:center}
+#ink .row{justify-content:space-between;gap:6px}
+#ink header{gap:7px;height:53px;padding:0 12px 0 16px;border-bottom:1px solid var(--edge);font-size:12px}
+#ink .dots{display:flex;gap:6px;margin-right:8px}
+#ink .dots i{height:11px;width:11px;border-radius:100%;background:#ff5e57;box-shadow:inset 0 0 0 1px #0001}
+#ink .dots i+i{background:#ffbd2e}#ink .dots i:last-child{background:#28c840}
+#ink .filename{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600;letter-spacing:-.24px}
+#ink .group{gap:1px}
+#ink .tools{padding:3px;background:var(--well);border-radius:9px}
+#ink header button{padding:6px 7px;font-weight:500;min-height:28px}
+#ink header .tools button{padding:5px 9px}
+#ink .active{color:var(--accent);background:var(--sheet);box-shadow:0 1px 3px #0002}
+#ink .divider{height:17px;width:1px;background:var(--edge);margin:0 3px}
+#ink .body{display:flex;min-height:540px;height:clamp(632px,calc(104cqw - 17px),1000px)}
+#ink .stage{flex:1;min-width:0;overflow:auto;background:var(--well);padding:19px;scrollbar-width:thin}
+#ink .page{background:#fff;margin:auto;box-shadow:0 1px 4px #12182226,0 6px 14px #1218220a;width:100%;max-width:620px;container-type:inline-size;position:relative;color-scheme:light;color:#183831}
+#ink .paper{font-family:Arial,sans-serif;font-size:2.55cqw;letter-spacing:0;min-height:129.4cqw;padding-bottom:4cqw}
+#ink .hero{position:relative;overflow:hidden;height:26cqw}
+#ink .land{width:100%;display:block}
+#ink .brand{position:absolute;top:7cqw;left:6cqw;color:#153e37;display:flex;align-items:center;gap:2cqw}
+#ink .brand b{font:700 5cqw Georgia,serif;letter-spacing:-.18cqw}
+#ink .brand small{display:block;font:700 1.94cqw Arial;letter-spacing:.55cqw;margin-top:.4cqw}
+#ink .brand svg{width:10cqw;height:11cqw}
+#ink .content{margin:4.7cqw 6.2cqw 0}
+#ink .docid{font-size:2.15cqw;color:#50716a;font-weight:600;letter-spacing:.1cqw}
+#ink h1{font:normal 6.65cqw/1.1 Georgia,serif;letter-spacing:-.27cqw;color:#173c33;margin:1.5cqw 0 2cqw}
+#ink .desc{font-size:2.5cqw;line-height:1.45;color:#526260;margin:0 0 4cqw}
+#ink .section{font-size:2.55cqw;font-weight:700;color:#254c42;display:flex;gap:1.8cqw;align-items:center;letter-spacing:.03cqw;margin:2.9cqw 0 1.9cqw}
+#ink .section:after{content:'';flex:1;height:1px;background:#c9d6d1}
+#ink .section b{color:#688c80;font-size:2.4cqw}
+#ink .fields{display:grid;grid-template-columns:repeat(12,1fr);gap:2cqw}
+#ink .field{display:block;font-size:2.25cqw;color:#40504e;min-width:0}
+#ink .field div{display:flex;align-items:center;gap:.8cqw;border:1px solid #c3d6e5;border-radius:.9cqw;padding:0 1.5cqw;height:6.35cqw;margin-top:1cqw;background:#eff6fc;color:#225390}
+#ink .field input{background:none;width:100%;min-width:0;font:500 2.75cqw -apple-system,BlinkMacSystemFont,sans-serif;padding:0;border:0;outline:none}
+#ink .field input:focus-visible{outline:none}
+#ink .field div:focus-within{box-shadow:0 0 0 2px #4e77e1}
+#ink .field.ask div{color:#844906;background:#fff6e2;border-color:#dfa54d}
+#ink .field.blank div{background:#fff;border:1.5px dashed #8290a1;color:#384354}
+#ink .field .ic{height:3.3cqw;width:3.3cqw}
+#ink .plain .field div{border-radius:0;background:#fff;border:0;border-bottom:1px solid #98a7a4;padding:0;color:#192725}
+#ink .plain .field .ic{display:none}
+#ink .signature{margin-top:4.7cqw;display:flex;justify-content:space-between;align-items:flex-end;gap:4cqw}
+#ink .signature>div{flex:1;font-size:2.3cqw;color:#465953}
+#ink .signature>div+div{flex:.45}
+#ink .signature .line{height:6.5cqw;display:flex;align-items:center;border-bottom:1px solid #96a7a3;margin-bottom:.9cqw;font-size:2.9cqw;color:#183653}
+#ink #sig{font:italic 5cqw "Snell Roundhand","Apple Chancery",Georgia,serif}
+#ink .docfoot{color:#637570;letter-spacing:.08cqw;font-size:2.05cqw;margin-top:3.8cqw}
+#ink aside{width:clamp(229px,32cqw,325px);flex:none;overflow:auto;padding:17px 15px;border-left:1px solid var(--edge);display:flex;flex-direction:column;scrollbar-width:thin;background:var(--bg)}
+#ink h2{font-size:16px;letter-spacing:-.5px;margin:0;display:flex;align-items:center;gap:7px;font-weight:650}
+#ink h2 .ic{color:var(--accent);height:19px;width:19px}
+#ink .muted,#ink p{color:var(--sub);font-size:12px;line-height:1.5;margin:6px 0}
+#ink .box{border:1px solid var(--edge);padding:11px;border-radius:10px;background:var(--sheet);box-shadow:0 1px 2px #00000006}
+#ink .profile{width:100%;justify-content:flex-start;margin:15px 0 19px;padding:9px;gap:9px;text-align:left}
+#ink .profile .ic{color:var(--sub);margin-left:auto;width:15px}
+#ink .avatar{background:var(--tint);color:var(--accent);display:grid;place-items:center;width:30px;height:30px;border-radius:50%;font-weight:600;font-size:12px}
+#ink .profile b{font-size:12.5px;font-weight:600}
+#ink .profile small{font-size:11px;color:var(--sub);display:block}
+#ink .progress{display:flex;gap:3px;margin:9px 0 12px}
+#ink .progress i{height:5px;border-radius:2px;flex:1;background:var(--edge)}
+#ink .progress .ok{background:#39a787}#ink .progress .warn{background:#e8a345}
+#ink .stat{font-size:12px;padding:3px 0}
+#ink .stat b{font-variant-numeric:tabular-nums;font-weight:550}
+#ink .tag{display:inline-flex;align-items:center;gap:6px}
+#ink .tag .ic{width:14px;height:14px;stroke-width:2}
+#ink .tone{color:var(--green)}#ink .warning{color:var(--amber)}
+#ink .review{margin-top:15px;padding-top:14px;border-top:1px solid var(--edge)}
+#ink .review .box{margin:8px 0 0}
+#ink .review p{font-size:11.5px;line-height:1.35}
+#ink .review .row{font-size:12px}
+#ink .action{color:var(--accent);font-weight:550;padding:4px 0;font-size:12px}
+#ink .primary{background:#315ecd;color:#fff;padding:9px 12px;font-size:13px;font-weight:550;width:100%;box-shadow:0 1px 2px #12286322}
+#ink .primary:hover{background:#264db4}
+#ink .bottom{margin-top:auto;padding-top:14px}
+#ink .tiny{font-size:11px;line-height:1.35;color:var(--sub)}
+#ink .foot{border-top:1px solid var(--edge);height:33px;padding:0 13px;color:var(--sub);font-size:11px;gap:9px}
+#ink .foot .ic{width:14px;height:14px}
+#ink .foot button{padding:4px 6px}
+#ink .spacer{flex:1}
+#ink .close{color:var(--sub);padding:4px}
+#ink .panelhead{margin-bottom:13px}
+#ink .edit{border:1px solid var(--edge);border-radius:7px;width:100%;background:var(--sheet);padding:8px;display:block;margin:7px 0 9px;min-width:0}
+#ink textarea.edit{font-size:13px;line-height:1.55;resize:vertical;min-height:200px}
+#ink .stack{display:flex;flex-direction:column;gap:8px}
+#ink .pick{white-space:normal;width:100%;text-align:left;justify-content:flex-start;font-size:12px}
+#ink .pick .ic{flex-shrink:0}
+#ink .quote{font-size:13px;line-height:1.45;overflow-wrap:anywhere;margin:10px 0}
+#ink .foot .group{gap:3px}
+#ink .compact{margin-top:10px}
+#ink .gallery{padding:26px;min-height:490px}
+#ink .gallery .box{width:190px;display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin-top:25px;padding:14px}
+#ink .thumb{width:100%;background:#fff;color:#164035;border:1px solid #0002;height:206px}
+#ink .thumb strong{display:block;white-space:normal;font:18px Georgia;padding:12px}
+#ink .rules{background:repeating-linear-gradient(#cfd8d9 0 1px,transparent 1px 13px);margin:0 12px;height:70px}
+@container(max-width:665px){
+ #ink .body{display:block;height:auto;min-height:0}
+ #ink aside{width:100%;border:0;border-top:1px solid var(--edge)}
+ #ink .stage{padding:12px;max-height:940px}
+ #ink .wide,#ink header .divider{display:none}
+ #ink header{gap:4px;padding:0 8px;height:46px}
+ #ink .dots{gap:4px;margin-right:0}#ink .dots i{height:9px;width:9px}
+ #ink header .tools button,#ink header button{padding:5px}
+ #ink .filename{font-size:11px}
+ #ink .foot{padding:0 7px;gap:4px}
+ #ink .gallery{padding:16px}
+}
+</style></head>
+<body><main id="ink"><section class="app">
+<header>
+<div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+<button data-act="home" data-icon="grid" title="Recent documents" aria-label="Recent documents"></button>
+<span id="brandmark" hidden><svg xmlns="http://www.w3.org/2000/svg" width="23" height="23" viewBox="0 0 96 96" role="img" aria-labelledby="fernTitle">
+  <title id="fernTitle">PDFern</title>
+  <g transform="translate(1.5 0)">
+  <path fill="#116351" d="M22 3h34l27 27v51a12 12 0 0 1-12 12H22A12 12 0 0 1 10 81V15A12 12 0 0 1 22 3Z"/>
+  <path fill="#6CD8AB" d="M56 3v18a9 9 0 0 0 9 9h18Z"/>
+  <g fill="#FFFEF6">
+    <path d="M23 83L44 30L49 32L31 86Z"/>
+    <path d="M43 40C34 31 39 18 49 13C54 24 52 34 43 40Z"/>
+    <path d="M37 56C23 53 18 42 21 29C33 32 41 42 37 56Z"/>
+    <path d="M36 58C43 40 56 37 71 40C64 55 51 60 36 58Z"/>
+    <path d="M28 75C18 70 15 61 19 52C27 55 33 65 28 75Z"/>
+    <path d="M28 79C35 63 48 61 63 64C55 78 43 80 28 79Z"/>
+  </g>
+  </g>
+</svg>
+
+</span><div class="filename">Annual Pass.pdf</div>
+<div class="group tools">
+<button data-act="view" data-icon="view" title="View"><span class="wide">View</span></button>
+<button data-act="fill" data-icon="fill" title="Fill"><span class="wide">Fill</span></button>
+<button data-act="sign" data-icon="sign" title="Sign"><span class="wide">Sign</span></button>
+</div>
+<i class="divider"></i>
+<button data-act="ask" data-icon="spark" title="Ask about this PDF"><span class="wide">Ask</span></button>
+<button data-act="export" data-icon="export" title="Export preview"><span class="wide">Export</span></button>
+</header>
+<section class="gallery" hidden></section>
+<div class="body">
+<div class="stage">
+<div class="page"><div class="paper">
+<div class="hero">
+<svg class="land" viewBox="0 0 600 156" aria-hidden="true">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#f8ebce"/><stop offset="1" stop-color="#ffe2ad"/></linearGradient>
+<path id="pine" d="M0 0L-1-47 -7-30 -4-31 -11-18 -6-20 -15-5 -3-8 -3 0ZM0 0L-1-47 6-30 3-31 10-18 5-20 14-5 2-8 2 0Z"/>
+</defs>
+<path fill="url(#sky)" d="M0 0H600V156H0Z"/>
+<circle fill="#ef8958" cx="424" cy="61" r="37"/>
+<path stroke="#fff4d9" stroke-width="4" stroke-linecap="round" d="M302 28h47m-26 8h38m101 16h52m-86 7h65"/>
+<path fill="#d2caaa" d="M166 140 275 85 310 96 365 55 418 97 468 67 505 91 600 57V156H0Z"/>
+<path fill="#83a692" d="M91 147 215 127 315 86 363 107 437 79 472 97 536 31 615 91V156H0Z"/>
+<path fill="#517f75" d="M278 135 360 89 398 110 462 91 539 30 520 76 560 58 600 81V156H0Z"/>
+<path fill="#f3deb0" d="M503 68 538 30 560 58 541 49 538 57 532 49 519 64 520 55Z"/>
+<path fill="#37635b" d="M0 121Q130 94 260 131L333 111 394 130 600 68V156H0Z"/>
+<path fill="#a3c4b8" d="M220 125H506L600 156H0Z"/>
+<path stroke="#fff0c4" stroke-width="2.5" stroke-linecap="round" d="M337 130h75m-109 6h28m16 0h41m-16 7h64m-120 6h41"/>
+<g fill="#224e45"><path d="M0 112q57 4 136 15l155 8 44 6L0 155Zm600-26-126 31-65 13 191 6Z"/>
+<use href="#pine" x="581" y="95"/><use href="#pine" x="555" y="108"/><use href="#pine" x="526" y="114"/><use href="#pine" x="494" y="120"/><use href="#pine" x="464" y="125"/>
+</g>
+<g fill="#113e37"><path d="M0 124 102 139 177 138 283 156H0Zm600-4-109 10-65 13-38 13h212Z"/>
+<use href="#pine" transform="translate(582 135) scale(2.6)"/><use href="#pine" transform="translate(541 139) scale(1.7)"/><use href="#pine" transform="translate(509 152) scale(1.1)"/><use href="#pine" transform="translate(488 152) scale(.8)"/>
+<use href="#pine" transform="translate(8 141) scale(1.25)"/><use href="#pine" transform="translate(40 145) scale(.75)"/></g>
+<path fill="none" stroke="#284b43" stroke-width="2" d="M299 57q7 0 10 5 4-6 10-6m-36-9q5 0 7 4 4-5 8-5"/>
+</svg>
+<div class="brand"><svg viewBox="0 0 44 48" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 4H41V28Q41 38 22 46Q3 38 3 28Z"/><path d="M4 28 17 10 26 24 31 17 40 29M10 31Q22 26 34 31M16 36Q22 34 28 36"/></svg><div><b>Northbank</b><small>REGIONAL PARKS</small></div></div>
+</div>
+<div class="content">
+<div class="row docid"><span>VISITOR SERVICES</span><span>NP–07 &nbsp; / &nbsp; 2027</span></div>
+<h1>Annual pass application</h1>
+<p class="desc">Valid for one vehicle at all Northbank regional parks through December 31, 2027. Please complete all fields and sign below.</p>
+<div class="section"><b>01</b> Pass holder</div><div class="fields" id="person"></div>
+<div class="section"><b>02</b> Mailing address</div><div class="fields" id="mail"></div>
+<div class="section"><b>03</b> Vehicle information</div><div class="fields" id="vehicle"></div>
+<div class="signature"><div><div class="line" id="sig"></div>Applicant signature</div><div><div class="line" id="date"></div>Date</div></div>
+<div class="row docfoot"><span>Northbank Regional Parks</span><span>1 / 1</span></div>
+</div></div></div></div>
+<aside aria-label="Document inspector"></aside></div>
+<div class="foot"><span class="tag" data-icon="shield">PDFern · Local demo</span><span class="spacer"></span><span>1 of 1</span><i class="divider"></i><div class="group"><button data-act="minus" aria-label="Zoom out" data-icon="minus"></button><button data-act="fit">Fit page</button><button data-act="plus" aria-label="Zoom in" data-icon="plus"></button></div></div>
+</section></main>
+<script>
+(()=>{
+const app=document.getElementById('ink'),q=s=>app.querySelector(s),all=s=>[...app.querySelectorAll(s)],panel=q('aside')
+const glyphs={
+grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+view:'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+fill:'M14 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M9 15l1-4 9-9 3 3-9 9Z',
+sign:'M2 17Q12 9 10 5C8 0 3 21 9 17s3-6 5-2 3-3 8 0M3 21h18',
+spark:'M10 3Q10 11 2 13Q10 14 10 22Q12 14 19 13Q11 11 10 3ZM19 2v6m-3-3h6',
+export:'M5 10H3v11h18V10h-2M12 15V2m-5 5 5-5 5 5',
+shield:'M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8.5 12l2.5 2.5 5-5',
+plus:'M5 12h14M12 5v14',minus:'M5 12h14',right:'m9 6 6 6-6 6',back:'m15 6-6 6 6 6',
+done:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+warn:'M12 2 1.5 21h21ZM12 9v5m0 3v.2',
+empty:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',close:'M6 6l12 12M6 18 18 6',
+repeat:'M3 11a9 9 0 1 1 3 8M3 4v7h7',check:'M4 12l5 5L20 6',doc:'M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6m-6 4h6'
+}
+const icon=k=>'<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="'+glyphs[k]+'"/></svg>'
+all('[data-icon]').forEach(b=>{b.insertAdjacentHTML('afterbegin',icon(b.dataset.icon));if(b.title)b.setAttribute('aria-label',b.title)})
+const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const fields=[['Full name',7,'person'],['Date of birth',5,'person'],['Email address',7,'person'],['Phone number',5,'person'],['Street address',12,'mail'],['City',7,'mail'],['State and ZIP code',5,'mail'],['License plate',12,'vehicle']]
+const profiles=[
+ {name:'Maya Chen',initials:'MC',values:['Maya Chen','03/18/1991','maya@example.org','(503) 555-0142','42 Cedar Lane','Portland','OR 97205',''],alternate:'18 Alder Road'},
+ {name:'Sam Lee',initials:'SL',values:['Sam Lee','12/07/1988','sam@example.org','(541) 555-0182','27 Hill Street','Bend','OR 97701',''],alternate:'5 Pine Way'}]
+profiles.forEach(p=>{const a=p.values;p.note='I’m '+a[0]+', born '+a[1]+'. My email is '+a[2]+' and my phone number is '+a[3]+'.\n\nI live at '+a[4]+', '+a[5]+', '+a[6]+'.'})
+let person=profiles[0],values=[...person.values],source=values.map(v=>v?'Profile notes':'No source'),conflict=true,accepted=false,signed=false,mode='fill',zoom=1,selected=4,step='main'
+function reset(){
+ values=[...person.values];source=values.map(v=>v?'Profile notes':'No source');conflict=true;accepted=false;signed=false
+}
+const left=()=>values.flatMap((v,i)=>!v.trim()||i===4&&conflict?[i]:[])
+function update(){
+ all('.field').forEach((el,i)=>{
+ const ask=conflict&&i===4&&values[i].trim()
+ el.classList.toggle('ask',!!ask);el.classList.toggle('blank',!values[i].trim())
+ el.querySelector('input').readOnly=mode!=='fill'
+ el.querySelector('.mark').innerHTML=ask?icon('warn'):''
+ })
+ q('.page').classList.toggle('plain',mode!=='fill'||accepted)
+ q('#sig').textContent=signed?values[0]:''
+ q('#date').textContent=signed?new Date().toLocaleDateString('en-US'):''
+}
+function renderFields(){
+ for(const id of ['person','mail','vehicle'])q('#'+id).replaceChildren()
+ fields.forEach(([label,w,area],i)=>{
+ const el=document.createElement('label')
+ el.className='field';el.style.gridColumn='span '+w
+ el.innerHTML=label+'<div><input aria-label="'+label+'" maxlength="55" autocomplete="off"><span class="mark"></span></div>'
+ const input=el.querySelector('input');input.value=values[i]
+ input.oninput=()=>{values[i]=input.value;source[i]='Your edit';if(i===4)conflict=false;accepted=signed=false;update();if(step==='details')details(i);else review()}
+ let previous
+ input.onfocus=()=>{
+  if(mode==='view')show('fill')
+  if(mode==='fill'){
+   previous=[values[i],source[i],conflict,accepted,signed]
+   selected=i;details(i)
+  }
+ }
+ input.onkeydown=e=>{
+  if(e.isComposing||mode!=='fill')return
+  if(e.key==='Escape'&&previous){
+   [values[i],source[i],conflict,accepted,signed]=previous
+   input.value=values[i];update()
+  }
+  if(e.key==='Enter'||e.key==='Escape'){input.blur();review()}
+ }
+ q('#'+area).append(el)
+ })
+ update()
+}
+const btn=(a,t,c='')=>'<button class="'+c+'" data-act="'+a+'">'+t+'</button>'
+const head=(t,i='spark')=>'<div class="row panelhead"><h2>'+icon(i)+t+'</h2>'+btn('fill',icon('close')+'<span style="position:absolute;clip-path:inset(100%)">Close</span>','close')+'</div>'
+function review(){
+ step='main'
+ const open=left(),count=values.filter(x=>x.trim()).length,n=conflict&&values[4]?1:0
+ panel.innerHTML='<div class="row"><h2>'+icon('spark')+'Autofill</h2>'+btn('reset',icon('repeat'),'close')+'</div>'+
+ btn('profile','<span class="avatar">'+person.initials+'</span><span><b>'+person.name+'</b><small>Personal profile</small></span>'+icon('right'),'profile box')+
+ '<div class="row"><strong>'+count+' of 8 filled</strong><span class="tiny">Page 1</span></div><div class="progress">'+values.map((v,i)=>'<i class="'+(v.trim()?(conflict&&i===4?'warn':'ok'):'')+'"></i>').join('')+'</div>'+
+ [['done',accepted?'Accepted':'Ready',count-n,'tone'],['warn','Needs review',n,'warning'],['empty','Missing',8-count,'muted']].map(([i,t,x,c])=>'<div class="row stat"><span class="tag"><span class="tag '+c+'" style="margin:0">'+icon(i)+'</span>'+t+'</span><b>'+x+'</b></div>').join('')+
+ '<div class="review"><div class="row"><strong>'+(open.length?'Needs attention':accepted?'Answers accepted':'Ready to accept')+'</strong></div>'+
+ (open.length?open.slice(0,2).map(i=>'<div class="box"><div class="row"><strong>'+fields[i][0]+'</strong><span class="tag '+(values[i]?'warning':'muted')+'" style="margin:0">'+icon(values[i]?'warn':'empty')+'</span></div><p>'+(values[i]?'Two addresses found.':'Missing from your profile.')+'</p>'+btn('detail'+i,(values[i]?'Compare sources':'Add answer')+icon('right'),'action')+'</div>').join(''):'<p>'+(signed?'Signature applied to this sample.':accepted?'Your application still needs a signature.':'Review any answer by clicking its field on the page.')+'</p>')+
+ '</div><div class="bottom">'+btn(open.length?'next':accepted?(signed?'export':'sign'):'accept',open.length?'Review '+open.length+' '+(open.length===1?'field':'fields')+icon('right'):accepted?(signed?'Preview export':'Add signature'):'Accept all answers','primary')+'</div>'
+ panel.querySelector('[data-act=reset]').title='Reset sample answers'
+ panel.querySelector('[data-act=reset]').setAttribute('aria-label','Reset sample answers')
+}
+function details(i){
+ const field=all('.field')[i],stage=q('.stage')
+ if(field.offsetTop+field.offsetHeight>stage.scrollTop+stage.clientHeight-32||field.offsetTop<stage.scrollTop)stage.scrollTop=Math.max(0,field.offsetTop-90)
+
+ step='details';selected=i
+ const compare=i===4&&conflict
+ panel.innerHTML=head('Review field','fill')+'<h2>'+fields[i][0]+'</h2><p>'+(compare?'Which address should be used?':values[i]?'You can edit this answer on the page.':'Enter an answer for this form only.')+'</p>'+
+ (compare?'<div class="stack">'+[person.values[4],person.alternate].map((s,j)=>btn('pick'+j,'<div><div class="tiny">'+(j?'Previous pass · 2026':'Personal profile')+'</div><strong>'+esc(s)+'</strong></div>'+icon('right'),'box pick row')).join('')+'</div>':
+ '<div class="box compact"><div class="tiny">'+source[i]+'</div><div class="quote">'+esc(values[i]||'No matching detail')+'</div></div>')+
+ '<label class="compact" style="display:block">Your answer<input aria-label="Your answer" class="edit" id="answer" autocomplete="off" value="'+esc(values[i])+'"></label>'+
+ btn('save',compare?'Use this address':'Confirm answer','primary')+
+ '<div class="bottom">'+btn('fill',icon('back')+'All fields','action')+'</div>'
+ q('#answer').onkeydown=e=>{if(e.key==='Enter')action('save')}
+}
+function setAnswer(value,from){
+ if(!value.trim()){q('#answer').focus();return}
+ values[selected]=value.trim();source[selected]=from;if(selected===4)conflict=false;accepted=signed=false;renderFields();review()
+}
+function profile(){
+ panel.innerHTML=head('Profiles','doc')+'<p>Fictional details for this demo. Switching profiles refills the sample.</p><div class="stack">'+profiles.map((p,i)=>btn('choose'+i,'<span class="avatar">'+p.initials+'</span>'+p.name+(p===person?icon('check'):''),'box pick')).join('')+
+ '</div><div class="review"><b>Freeform notes</b><textarea class="edit" id="notes" aria-label="Freeform profile notes">'+esc(person.note)+'</textarea><p class="tiny">Try adding “My plate is ABC 123.” This demo reads plate numbers and emails only. Use fictional details.</p><b>Reference document</b><p>Previous pass · 2026<br>'+esc(person.alternate)+'</p></div><div class="bottom">'+btn('refill','Refill from notes','primary')+'</div>'
+}
+function show(m){
+ mode=m;step=m;q('.page').style.maxWidth='620px';panel.hidden=m==='view';q('.gallery').hidden=m!=='home';q('.body').hidden=m==='home';q('.foot').hidden=m==='home'
+ q('#brandmark').hidden=m!=='home'
+ q('.filename').textContent=m==='home'?'PDFern':'Annual Pass.pdf'
+ all('header button').forEach(b=>b.classList.toggle('active',b.dataset.act===m))
+ q('.page').style.width=m==='view'?'min(100%, 53cqw)':'100%';zoom=1
+ update()
+ if(m==='home')q('.gallery').innerHTML='<h2>Recent documents</h2>'+btn('fill','<div class="thumb">'+q('.hero .land').outerHTML.replaceAll('sky','miniSky').replaceAll('pine','miniPine')+'<strong>Annual pass application</strong><div class="rules"></div></div><b>Annual Pass.pdf</b><span class="tiny">Working copy · 1 page</span>','box')
+ if(m==='fill')review()
+ if(m==='profile')profile()
+ if(m==='sign')panel.innerHTML=head('Sign','sign')+(left().length||!accepted?'<p>Review and accept the form answers first.</p>'+btn('fill','Review answers','primary'):'<p>Applicant signature · Page 1</p><div class="box quote" style="font:italic 22px Georgia">'+esc(values[0])+'</div><p>Sample typed signature and today’s date. Applied only to this preview.</p>'+btn(signed?'remove':'apply',signed?'Remove signature':'Approve placement','primary'))
+ if(m==='ask')panel.innerHTML=head('Ask this PDF')+'<p>Sample questions · Local demo</p><div class="stack">'+['When does the pass expire?','Where can I use it?','What is still missing?'].map((s,i)=>btn('ask'+i,s,'box pick')).join('')+'</div><div id="reply" aria-live="polite"></div>'
+ if(m==='export')panel.innerHTML=head('Export preview','export')+'<p>The original stays unchanged.</p><div class="stack">'+btn('flat','Flattened copy','box pick')+btn('editable','Editable copy','box pick')+'</div><div id="reply" aria-live="polite"></div><p class="tiny">This mockup does not write files.</p>'
+ if(m==='view')q('.page').style.width=Math.min(q('.stage').clientWidth-38,Math.max(270,(q('.stage').clientHeight-39)/1.53))+'px'
+}
+function action(a){
+ if(['home','view','fill','sign','profile','ask','export'].includes(a)){show(a);return}
+ if(a==='refill'){
+ person.note=q('#notes').value
+ const mail=person.note.match(/[a-z0-9._%+-]+@[a-z0-9.-]+[.][a-z]+/i)
+ const plate=person.note.match(/(?:plate|registration)(?: number)?(?: is|:)? +([a-z0-9 -]{2,12})/i)
+ person.values[2]=mail?.[0]||''
+ person.values[7]=plate?.[1].trim().toUpperCase()||''
+ action('reset')
+}
+ if(a==='reset'){reset();renderFields();show('fill')}
+ if(a==='next'||a.startsWith('detail')){details(a==='next'?left()[0]:Number(a.slice(6)));if(!values[selected])q('#answer').focus({preventScroll:true})}
+ if(a.startsWith('choose')){const p=profiles[Number(a.slice(-1))];if(p!==person){person=p;action('reset')}else show('fill')}
+ if(a.startsWith('pick'))setAnswer(a==='pick0'?person.values[4]:person.alternate,a==='pick0'?'Profile notes':'Previous pass · 2026')
+ if(a==='save')setAnswer(q('#answer').value,q('#answer').value===values[selected]?source[selected]:'Your edit')
+ if(a==='accept'){accepted=true;show('fill')}
+ if(a==='apply'||a==='remove'){signed=a==='apply';show('fill')}
+ if(a==='flat'||a==='editable'){
+ q('#reply').innerHTML='<div class="review"><b>'+(!accepted||!signed?'Draft · incomplete':'Ready for export')+'</b><p>'+(a==='flat'?'Visible answers and signature would be fixed on the page.':'Fields would remain editable in compatible readers.')+'</p></div>'
+ q('.page').classList.toggle('plain',a==='flat')
+ }
+ if(a.startsWith('ask'))q('#reply').innerHTML='<div class="review">'+['December 31, 2027.','All Northbank regional parks, for one vehicle.',(left().map(i=>fields[i][0]).concat(signed?[]:['Signature']).join(', ')||'No missing fields.')][Number(a.at(-1))]+'<p>Source · Page 1</p></div>'
+ if(['minus','plus','fit'].includes(a)){
+ zoom=a==='fit'?1:Math.max(.7,Math.min(2,zoom+(a==='plus'?.15:-.15)))
+ const page=q('.page');page.style.maxWidth='none'
+ page.style.width=zoom*Math.min(620,q('.stage').clientWidth-38,(q('.stage').clientHeight-39)/1.53)+'px'
+ }
+}
+app.addEventListener('click',e=>{const item=e.target.closest('[data-act]');if(item)action(item.dataset.act)})
+app.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.target.matches('.field input'))show('fill')})
+renderFields();show('fill')
+})()
+</script></body></html>

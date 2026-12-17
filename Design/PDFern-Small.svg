@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img" aria-labelledby="title">
+  <title id="title">PDFern</title>
+  <g transform="translate(1.5 0)">
+  <path fill="#116351" d="M22 3h34l27 27v51a12 12 0 0 1-12 12H22A12 12 0 0 1 10 81V15A12 12 0 0 1 22 3Z"/>
+  <path fill="#6CD8AB" d="M56 3v18a9 9 0 0 0 9 9h18Z"/>
+  <g fill="#FFFEF6">
+    <path d="M23 83L44 30L49 32L31 86Z"/>
+    <path d="M43 40C34 31 39 18 49 13C54 24 52 34 43 40Z"/>
+    <path d="M37 56C23 53 18 42 21 29C33 32 41 42 37 56Z"/>
+    <path d="M36 58C43 40 56 37 71 40C64 55 51 60 36 58Z"/>
+    <path d="M28 75C18 70 15 61 19 52C27 55 33 65 28 75Z"/>
+    <path d="M28 79C35 63 48 61 63 64C55 78 43 80 28 79Z"/>
+  </g>
+  </g>
+</svg>

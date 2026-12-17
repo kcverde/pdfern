@@ -1,0 +1,17 @@
+.DS_Store
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+release/
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+# Keep private documents and experiment output out of source control.
+*.pdf
+!Reference/Northbank-Form.pdf
+!Reference/Northbank-Scan.pdf
