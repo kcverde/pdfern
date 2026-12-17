@@ -23,6 +23,13 @@ struct BlankField: Codable, Equatable, Identifiable {
 
         static func inferred(from label: String) -> Self {
             let lower = label.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            if let attribute = Attribute(label: label) {
+                switch attribute {
+                case .name: return .name
+                case .street: return .address
+                default: if let role = Self(rawValue: attribute.rawValue) { return role }
+                }
+            }
             if lower.contains("date of birth") || lower.contains("nacimiento") { return .birth }
             if lower.contains("license plate") || lower.contains("matricula") { return .plate }
             if lower == "city" || lower == "ciudad" { return .city }

@@ -20,6 +20,8 @@ enum Attribute: String, Codable, CaseIterable {
             self = .birth
             return
         }
+        let label = label.replacingOccurrences(
+            of: #"^\s*\d{1,3}[.)-]\s*"#, with: "", options: .regularExpression)
         guard !label.contains(where: \.isNumber) else { return nil }
         let key = label.folding(
             options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US")
@@ -29,13 +31,15 @@ enum Attribute: String, Codable, CaseIterable {
         case "name", "fullname", "nombre", "nombrecompleto": self = .name
         case "birthdate", "dateofbirth", "dob", "fechadenacimiento", "dateofbirthmmddyyyy": self = .birth
         case "email", "emailaddress", "correo", "correoelectronico": self = .email
-        case "phone", "phonenumber", "mobile", "telefono": self = .phone
+        case "phone", "phonenumber", "mobile", "telefono", "numerodetelefono", "mobilephone", "telephone",
+            "tel", "celular":
+            self = .phone
         case "street", "streetaddress", "address", "addressline", "direccion": self = .street
         case "city", "ciudad": self = .city
         case "statezip", "stateandzip", "stateandzipcode", "statezipcode": self = .region
         case "postalcode", "postcode", "zip", "zipcode", "codigopostal": self = .postal
         case "country", "pais": self = .country
-        case "firstname", "givenname", "forename": self = .given
+        case "firstname", "givenname", "givennames", "forename", "primernombre", "nombres": self = .given
         case "lastname", "familyname", "surname", "apellidos", "apellido": self = .family
         case "state", "province", "provincia", "stateorprovince": self = .state
         case "plate", "licenseplate", "licenceplate", "matricula": self = .plate
@@ -96,6 +100,7 @@ struct ReviewItem: Identifiable, Codable, Equatable {
         if confirmed { return .confirmed }
         if manual { return .conflict }
         guard let first = candidates.first else { return .missing }
+        if reviewOnly == true { return .conflict }
         if candidates.contains(where: {
             $0.uncertain || $0.value.caseInsensitiveCompare(first.value) != .orderedSame
         }) {
@@ -165,10 +170,14 @@ enum LocalFacts {
     }
 
     private static let patterns: [(Attribute, String)] = [
+        (
+            .birth,
+            #"(?i)\b(?:born(?: on)?|date of birth|dob|birthdate|fecha de nacimiento|nac[ií](?: el)?)\s*[:=]?\s*((?:\d{1,2}[-/.][\p{L}]+[-/.]\d{4}|\d{4}[-/.][\p{L}]+[-/.]\d{1,2}))\b"#
+        ),
         (.name, #"(?i)^([\p{L}’' -]+?)(?:,?\s+born\b)"#),
         (
             .birth,
-            #"(?i)\b(?:born(?: on)?|date of birth|dob|birthdate|nac[ií](?: el)?)\s*[:=]?\s*((?:[\p{L}]+\.?\s+\d{1,2},?|\d{1,2}\s+(?:de\s+)?[\p{L}]+\.?)\s+(?:de\s+)?\d{4})\b"#
+            #"(?i)\b(?:born(?: on)?|date of birth|dob|birthdate|fecha de nacimiento|nac[ií](?: el)?)\s*[:=]?\s*((?:[\p{L}]+\.?\s+\d{1,2}(?:st|nd|rd|th)?,?|\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?[\p{L}]+\.?)\s+(?:de\s+)?\d{4})\b"#
         ),
         (
             .postal,
@@ -223,6 +232,12 @@ enum LocalFacts {
                         let full = Range(match.range, in: line)
                     else { continue }
                     let value = String(line[capture])
+                    if let colon = line.firstIndex(of: ":"), capture.lowerBound > colon,
+                        let declared = Attribute(label: String(line[..<colon]))
+                    {
+                        if key == .name && declared != .name { continue }
+                        if key == .postal && declared == .region { continue }
+                    }
                     var check = sensitiveContext
                     if key == .name
                         && (value.split(separator: " ").count > 5 || value.contains(where: \.isNumber))
@@ -320,6 +335,34 @@ enum LocalFacts {
             }
         }
         merge(extract(note, source: "This form", temporary: true))
+        // A two-part full name and a combined US state/ZIP can supply reviewable
+        // components. Never infer the order of compound names or replace explicit values.
+        func derive(_ target: Attribute, from source: Attribute, index: Int) {
+            guard facts[target] == nil else { return }
+            for fact in facts[source] ?? [] where fact.source != "Profile name" {
+                let parts = fact.value.split(whereSeparator: \.isWhitespace)
+                guard parts.count == 2 else { continue }
+                if source == .name {
+                    guard parts.allSatisfy({ $0.allSatisfy { $0.isLetter || "’'-".contains($0) } }) else {
+                        continue
+                    }
+                } else {
+                    guard
+                        fact.value.range(of: #"^[A-Za-z]{2}\s+\d{5}(?:-\d{4})?$"#, options: .regularExpression)
+                            != nil
+                    else { continue }
+                }
+                facts[target, default: []].append(
+                    Evidence(
+                        value: String(parts[index]), source: fact.source,
+                        excerpt: fact.excerpt, uncertain: true, temporary: fact.temporary,
+                        contextual: fact.contextual))
+            }
+        }
+        derive(.given, from: .name, index: 0)
+        derive(.family, from: .name, index: 1)
+        derive(.state, from: .region, index: 0)
+        derive(.postal, from: .region, index: 1)
         return facts
     }
 }

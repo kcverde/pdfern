@@ -2,8 +2,14 @@ import Foundation
 import FoundationModels
 
 enum AutofillError: LocalizedError {
-    case changed
-    var errorDescription: String? { "The document or its fields changed. Run Autofill again." }
+    case changed, unavailableFields
+    var errorDescription: String? {
+        switch self {
+        case .changed: "The document or its fields changed. Run Autofill again."
+        case .unavailableFields:
+            "Some previously accepted fields are unavailable. Finish recognition or review those answers before trying again."
+        }
+    }
 }
 
 struct FieldMatch: Codable, Equatable {
@@ -125,7 +131,7 @@ struct AutofillRequest: Identifiable {
         return result.matches.compactMap { match in
             let raw = match.value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { return nil }
-            let origins = sources.filter { $0.text.range(of: raw, options: .literal) != nil }
+            let origins = sources.filter { Self.containsValue(raw, in: $0.text) }
             guard origins.count == 1, let origin = origins.first else { return nil }
             return FieldMatch(field: match.field, source: origin.id, value: raw)
         }
@@ -220,10 +226,7 @@ extension ReviewItem {
         switch attribute {
         case .email: return value.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) != nil
         case .birth:
-            return value.range(
-                of:
-                    #"(?i)^(?:\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}|[\p{L}]+\.? +\d{1,2},? +\d{4}|\d{1,2} (?:de )?[\p{L}]+\.? (?:de )?\d{4})$"#,
-                options: .regularExpression) != nil
+            return !FormDate.conversions(value, mask: "YYYY-MM-DD").isEmpty
         case .phone:
             return (7...15).contains(value.filter(\.isNumber).count)
                 && value.allSatisfy { $0.isNumber || "+()- .".contains($0) }

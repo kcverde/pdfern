@@ -17,6 +17,12 @@ struct ScanPanel: View {
                 Text("Text").tag(false)
                 if reader.editor?.hasRedactions == false { Text("Fields").tag(true) }
             }.pickerStyle(.segmented).labelsHidden()
+                .onAppear {
+                    if reader.requestedFieldTools {
+                        reader.requestedFieldTools = false
+                        fields = true
+                    }
+                }
                 .onChange(of: fields) {
                     if fields {
                         reader.editor?.inspectFields(index)
@@ -120,7 +126,7 @@ private struct LayoutPanel: View {
                 HStack {
                     Text("\(blanks.count) text fields").font(.headline)
                     Spacer()
-                    Button("Add Field", action: editor.addField)
+                    Button("Add Field", action: editor.addField).help("Choose Add Field, then click the page")
                 }
                 if editor.addingField {
                     Text("Click on the page to position a field.")

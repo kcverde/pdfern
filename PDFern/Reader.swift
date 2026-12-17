@@ -61,6 +61,14 @@ final class ReadingView: PDFView {
         }
     }
 
+    override func cancelOperation(_ sender: Any?) {
+        if let editor = (delegate as? Reader)?.editor, editor.inspector != nil {
+            editor.escapeInspector()
+        } else {
+            super.cancelOperation(sender)
+        }
+    }
+
     override func perform(_ action: PDFAction) {
         if let local = action as? PDFActionGoTo {
             go(to: local.destination)
@@ -130,6 +138,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     var panel: Panel? {
         didSet {
             if oldValue == .scan && panel != .scan {
+                requestedFieldTools = false
                 editor?.leaveFieldTools()
                 clearRecognitionMark()
             }
@@ -303,6 +312,14 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     func showSearch() {
         panel = .search
         focusSearch += 1
+    }
+
+    var requestedFieldTools = false
+    func adjustFields() {
+        guard let editor, !editor.hasRedactions, scans?.pages[pageNumber - 1] != nil else { return }
+        editor.inspector = nil
+        panel = .scan
+        requestedFieldTools = true
     }
 
     func toggleScan() {

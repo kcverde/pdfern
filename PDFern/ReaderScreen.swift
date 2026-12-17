@@ -6,6 +6,7 @@ struct ReaderScreen: View {
     let recents: () -> Void
     let choose: () -> Void
     var workspace: ReadingWindow? = nil
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var number = ""
     @FocusState private var editingPage: Bool
 
@@ -42,7 +43,8 @@ struct ReaderScreen: View {
                     AskPanel(reader: reader).id(ObjectIdentifier(reader)).frame(width: 320)
                 } else if let editor = reader.editor, editor.inspector != nil {
                     Divider()
-                    AssistantPanel(editor: editor).id(ObjectIdentifier(editor)).frame(width: 310)
+                    AssistantPanel(editor: editor, editFields: reader.adjustFields).id(ObjectIdentifier(editor))
+                        .frame(width: 310)
                 }
             }
         }
@@ -71,12 +73,20 @@ struct ReaderScreen: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).frame(width: 23, height: 23)
-                .foregroundStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            Image(systemName: symbol).frame(width: 25, height: 27)
+                .foregroundStyle(.primary)
                 .background(
-                    active ? Color.accentColor.opacity(0.13) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 5))
+                    active ? Color.accentColor.opacity(contrast == .increased ? 0.32 : 0.16) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5)
+                )
+                .overlay {
+                    if active {
+                        RoundedRectangle(cornerRadius: 5).stroke(
+                            .primary, lineWidth: contrast == .increased ? 2 : 1)
+                    }
+                }
         }.buttonStyle(.borderless).accessibilityLabel(name).help(name)
+            .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var controls: some View {
@@ -120,7 +130,8 @@ struct ReaderScreen: View {
             } label: {
                 Text("\(reader.zoom)%").monospacedDigit()
             }
-            .menuStyle(.borderlessButton).frame(width: 64).help("Zoom")
+            .menuStyle(.borderlessButton).frame(width: 64).help("Zoom").accessibilityLabel("Zoom")
+            .accessibilityValue("\(reader.zoom) percent")
             tool("Zoom In", "plus.magnifyingglass") { reader.view.zoomIn(nil) }
             Spacer()
             Menu {
@@ -168,7 +179,8 @@ struct ReaderScreen: View {
             if let editor = reader.editor {
                 EditTools(editor: editor)
             } else {
-                Text("Read Only").font(.caption).foregroundStyle(.secondary)
+                Label("Read Only", systemImage: "lock").font(.callout).help(
+                    "Editing is unavailable for this document.")
             }
         }.padding(.horizontal, 14).frame(height: 46)
     }
@@ -267,7 +279,9 @@ private struct SearchPanel: View {
                                             in: RoundedRectangle(cornerRadius: 7)
                                         )
                                         .contentShape(Rectangle())
-                                }.buttonStyle(.plain).id(hit.id)
+                                }.buttonStyle(.plain)
+                                    .accessibilityAddTraits(reader.selectedHitID == hit.id ? .isSelected : [])
+                                    .id(hit.id)
                             }
                         }.padding(8)
                     }

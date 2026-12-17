@@ -4,7 +4,7 @@ import Foundation
 enum FormDate {
     private static let pattern = try! NSRegularExpression(
         pattern:
-            #"(?i)(?:MM?\s*[/.-]\s*DD?|DD?\s*[/.-]\s*MM?)\s*[/.-]\s*(?:YYYY|AAAA|YY|AA)|(?:YYYY|AAAA)\s*[/.-]\s*MM?\s*[/.-]\s*DD?|(?:MMDD|DDMM)(?:YYYY|AAAA|YY)|(?:YYYY|AAAA)MMDD|(?:MM DD|DD MM) (?:YYYY|AAAA)"#
+            #"(?i)(?:M{1,4}\s*[/.-]\s*DD?|DD?\s*[/.-]\s*M{1,4})\s*[/.-]\s*(?:YYYY|AAAA|YY|AA)|(?:YYYY|AAAA)\s*[/.-]\s*M{1,4}\s*[/.-]\s*DD?|(?:MMDD|DDMM)(?:YYYY|AAAA|YY)|(?:YYYY|AAAA)MMDD|(?<!\p{L})(?:M{1,4}\s+DD?,?|DD?\s+M{1,4})\s+(?:YYYY|AAAA|YY|AA)(?!\p{L})"#
     )
 
     static func mask(_ label: String) -> String? {
@@ -12,8 +12,10 @@ enum FormDate {
         guard let match = pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
             let range = Range(match.range, in: text)
         else { return nil }
-        let raw = String(text[range]).replacingOccurrences(of: "A", with: "Y")
-        return raw.contains(where: { "/.-".contains($0) }) ? raw.filter { !$0.isWhitespace } : raw
+        let matched = String(text[range])
+        let raw = matched.contains("MMM") ? matched : matched.replacingOccurrences(of: "A", with: "Y")
+        return raw.contains(where: { "/.-".contains($0) })
+            ? raw.filter { !$0.isWhitespace } : raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     static func labelKey(_ label: String) -> String {
@@ -63,17 +65,30 @@ enum FormDate {
     }
 
     private static func render(year: Int, month: Int, day: Int, mask: String) -> String {
-        let monthString = mask.contains("MM") ? String(format: "%02d", month) : String(month)
+        let monthString: String
+        if mask.contains("MMM") {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.locale = Locale(identifier: mask.contains("AA") ? "es_ES" : "en_US_POSIX")
+            monthString =
+                (mask.contains("MMMM") ? calendar.monthSymbols : calendar.shortMonthSymbols)[month - 1]
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        } else {
+            monthString = mask.contains("MM") ? String(format: "%02d", month) : String(month)
+        }
         let dayString = mask.contains("DD") ? String(format: "%02d", day) : String(day)
-        return mask.replacingOccurrences(of: "YYYY", with: String(format: "%04d", year))
-            .replacingOccurrences(of: "YY", with: String(format: "%02d", year % 100))
-            .replacingOccurrences(of: "MM", with: monthString).replacingOccurrences(of: "M", with: monthString)
-            .replacingOccurrences(of: "DD", with: dayString).replacingOccurrences(of: "D", with: dayString)
+        return mask.replacingOccurrences(of: "A", with: "Y").replacingOccurrences(
+            of: "YYYY", with: String(format: "%04d", year)
+        )
+        .replacingOccurrences(of: "YY", with: String(format: "%02d", year % 100))
+        .replacingOccurrences(of: "DD?", with: dayString, options: .regularExpression)
+        .replacingOccurrences(of: "M{1,4}", with: monthString, options: .regularExpression)
     }
 
     // Only calendar-valid interpretations with a full source year are usable.
     static func conversions(_ raw: String, mask: String) -> [String] {
         let normalized = raw.lowercased().replacingOccurrences(of: " de ", with: " ")
+            .replacingOccurrences(of: #"(?<=\d)(st|nd|rd|th)\b"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\bsept\b"#, with: "sep", options: .regularExpression)
         let parts = normalized.split { "/.,- ".contains($0) }.map(String.init)
         guard parts.count == 3 else { return [] }
         var values: [String] = []
@@ -85,25 +100,26 @@ enum FormDate {
             let result = render(year: year, month: month, day: day, mask: mask)
             if !values.contains(result) { values.append(result) }
         }
-        if parts[0].count == 4, let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) {
-            add(year, month, day)
-        } else if parts[2].count == 4, let year = Int(parts[2]) {
-            if let a = Int(parts[0]), let b = Int(parts[1]) {
-                add(year, a, b)
-                add(year, b, a)
-            } else {
-                let m = Int(parts[0]) == nil ? 0 : 1
-                guard let day = Int(parts[1 - m]) else { return [] }
-                for locale in ["en_US_POSIX", "es_ES"] {
-                    var calendar = Calendar(identifier: .gregorian)
-                    calendar.locale = Locale(identifier: locale)
-                    if let index = (calendar.monthSymbols + calendar.shortMonthSymbols).firstIndex(where: {
-                        $0.lowercased().replacingOccurrences(of: ".", with: "") == parts[m]
-                    }) {
-                        add(year, index % 12 + 1, day)
-                    }
+        func monthNumber(_ part: String) -> Int? {
+            if let number = Int(part) { return number }
+            for locale in ["en_US_POSIX", "es_ES"] {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.locale = Locale(identifier: locale)
+                if let index = (calendar.monthSymbols + calendar.shortMonthSymbols).firstIndex(where: {
+                    $0.lowercased().replacingOccurrences(of: ".", with: "") == part
+                }) {
+                    return index % 12 + 1
                 }
             }
+            return nil
+        }
+        if parts[0].count == 4, let year = Int(parts[0]), let month = monthNumber(parts[1]),
+            let day = Int(parts[2])
+        {
+            add(year, month, day)
+        } else if parts[2].count == 4, let year = Int(parts[2]) {
+            if let a = monthNumber(parts[0]), let b = Int(parts[1]) { add(year, a, b) }
+            if let a = Int(parts[0]), let b = monthNumber(parts[1]) { add(year, b, a) }
         }
         return values
     }

@@ -23,8 +23,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.kverde.PDFern
         CODE_SIGN_ENTITLEMENTS: PDFern/PDFern.entitlements
         INFOPLIST_FILE: PDFern/Info.plist
-        MARKETING_VERSION: 0.6.0
-        CURRENT_PROJECT_VERSION: 8
+        MARKETING_VERSION: 0.7.0
+        CURRENT_PROJECT_VERSION: 9
         SWIFT_OBJC_BRIDGING_HEADER: Native/PDFTools.h
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         HEADER_SEARCH_PATHS: '"$(SRCROOT)/.build/toolchain/qpdf-12.4.3/include"'

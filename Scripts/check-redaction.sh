@@ -11,6 +11,7 @@ swiftc -O -module-cache-path .build/modules \
   PDFern/{WorkingCopy,Markup,RecentStore,Profiles,Autofill,FormDate,Signature,Export,PDFKitOutput,BlankField,Recognition,RedactionSearch,RedactedPDF,RasterVerifier}.swift \
   Experiments/RedactionProbe.swift -lz -o "$run/probe"
 "$run/probe" "$run"
+qpdf --check "$run/offset-copy.pdf"
 qpdf --check "$run/checked.pdf"
 qpdf --check "$run/copy.pdf"
 qpdf --json "$run/copy.pdf" > "$run/graph.json"
