@@ -3,6 +3,7 @@ import AppKit
 extension Application: NSMenuItemValidation {
     enum Command: String, CaseIterable {
         case autofill = "Autofill…"
+        case redact = "Redact…"
         case markup = "Markup"
         case organize = "Organize & Export…"
         case ask = "Ask PDF"
@@ -32,7 +33,7 @@ extension Application: NSMenuItemValidation {
             case .organize: "4"
             case .ask: "5"
             case .compare: "6"
-            case .separate: ""
+            case .separate, .redact: ""
             case .find: "f"
             case .nextHit, .previousHit: "g"
             case .pages: "1"
@@ -104,7 +105,7 @@ extension Application: NSMenuItemValidation {
         view.addItem(.separator())
         add(view, "Enter Full Screen", "f", #selector(NSWindow.toggleFullScreen(_:)))
         view.items.last?.keyEquivalentModifierMask = [.control, .command]
-        commands(menu("Tools"), [.autofill, .markup, .organize, .ask, .compare, .separate])
+        commands(menu("Tools"), [.autofill, .markup, .redact, .organize, .ask, .compare, .separate])
         let go = menu("Go")
         commands(go, [.back, .forward, .previous, .next, .first, .last])
         let window = menu("Window")
@@ -118,13 +119,14 @@ extension Application: NSMenuItemValidation {
         if item.action == #selector(redo(_:)) { return active?.editor?.canRedo == true }
         if item.action == #selector(exportPDF) {
             guard let editor = active?.editor else { return false }
-            return editor.hasDraft && !editor.exporting && !editor.overflow
+            return !editor.hasRedactions && editor.hasDraft && !editor.exporting && !editor.overflow
         }
         guard item.action == #selector(runCommand(_:)) else { return true }
         guard let reader = active, let command = Command(rawValue: item.title) else { return false }
         switch command {
-        case .autofill, .markup, .organize: return reader.editor != nil
-        case .ask: return !reader.document.isEncrypted && reader.document.allowsCopying
+        case .redact: return reader.editor != nil && reader.document.allowsCopying
+        case .autofill, .markup, .organize: return reader.editor?.hasRedactions == false
+        case .ask: return reader.editor?.hasRedactions != true && !reader.document.isEncrypted && reader.document.allowsCopying
         case .compare: return current?.secondary == nil
         case .separate: return current?.secondary != nil
         case .scan: return reader.scans != nil
@@ -146,6 +148,7 @@ extension Application: NSMenuItemValidation {
         guard let reader = active, let command = Command(rawValue: item.title) else { return }
         switch command {
         case .autofill: reader.editor?.openInspector(.setup)
+        case .redact: reader.editor?.openInspector(.redact)
         case .markup: reader.editor?.openInspector(.markup)
         case .organize: reader.organize(beside: current?.available.first { $0 !== reader })
         case .ask: reader.ask()

@@ -15,7 +15,7 @@ struct ScanPanel: View {
             }
             Picker("Page tools", selection: $fields) {
                 Text("Text").tag(false)
-                if reader.editor != nil { Text("Fields").tag(true) }
+                if reader.editor?.hasRedactions == false { Text("Fields").tag(true) }
             }.pickerStyle(.segmented).labelsHidden()
                 .onChange(of: fields) {
                     if fields {
@@ -85,7 +85,7 @@ struct ScanPanel: View {
             }
             if !fields, let editor = reader.editor {
                 Button("Export Searchable PDF…", action: editor.exportSearchable)
-                    .disabled(!scans.ready || editor.exporting || editor.overflow)
+                    .disabled(editor.hasRedactions || !scans.ready || editor.exporting || editor.overflow)
             }
         }.padding(12)
     }

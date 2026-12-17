@@ -129,6 +129,7 @@ struct ExportJob {
     }
 
     func render() throws -> Data {
+        guard !draft.answers.hasRedactions else { throw CopyError.pendingRedactions }
         guard let pdf = PDFDocument(data: source), Data(SHA256.hash(data: source)) == draft.digest
         else { throw CopyError.invalidOutput }
         try Form.supported(pdf)

@@ -4,6 +4,19 @@ import PDFKit
 
 // Only navigation inside the open document is supported in the reader.
 final class ReadingView: PDFView {
+    var blockOutput: (() -> Bool)?
+    override func printView(_ sender: Any?) {
+        guard blockOutput?() != true else { return }
+        super.printView(sender)
+    }
+    override func print(with printInfo: NSPrintInfo, autoRotate: Bool) {
+        guard blockOutput?() != true else { return }
+        super.print(with: printInfo, autoRotate: autoRotate)
+    }
+    override func print(with printInfo: NSPrintInfo, autoRotate: Bool, pageScaling: PDFPrintScalingMode) {
+        guard blockOutput?() != true else { return }
+        super.print(with: printInfo, autoRotate: autoRotate, pageScaling: pageScaling)
+    }
     var askSelection: (() -> Void)?
     @objc private func askSelectedText() { askSelection?() }
     var activatePane: (() -> Void)?
@@ -58,7 +71,7 @@ final class ReadingView: PDFView {
         guard document?.allowsCopying == true, currentSelection != nil else { return nil }
         let menu = NSMenu()
         menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
-        if askSelection != nil {
+        if blockOutput?() != true, askSelection != nil {
             menu.addItem(
                 withTitle: "Ask About Selection…", action: #selector(askSelectedText), keyEquivalent: ""
             ).target = self
@@ -91,6 +104,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     }
     private(set) var selectionRequest = 0
     func askAboutSelection() {
+        guard editor?.hasRedactions != true else { return }
         guard document.allowsCopying, !document.isEncrypted, let selected = view.currentSelection else {
             return
         }
@@ -103,6 +117,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         selectionRequest += 1
     }
     func ask() {
+        guard editor?.hasRedactions != true else { return }
         guard document.allowsCopying, !document.isEncrypted else { return }
         if panel == .search { query = "" }
         editor?.inspector = nil

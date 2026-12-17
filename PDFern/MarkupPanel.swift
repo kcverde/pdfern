@@ -47,8 +47,9 @@ struct MarkupPanel: View {
                     }
                     Button("Delete Mark", role: .destructive) { editor.deleteMark(mark.id) }
                 }
-                Text("Marks and crops don’t remove sensitive content. Permanent redaction is unavailable.")
+                Text("Marks and crops don’t remove sensitive content.")
                     .foregroundStyle(.secondary).font(.callout)
+                Button("Open Redact…") { editor.openInspector(.redact) }
                 ForEach(editor.marks) { mark in
                     Button("Page \(mark.page+1) · \(mark.tool.rawValue)") { editor.chooseMark(mark) }
                 }

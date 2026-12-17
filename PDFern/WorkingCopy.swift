@@ -2,11 +2,12 @@ import CryptoKit
 import Foundation
 
 enum CopyError: LocalizedError {
-    case changed, protected, unavailable, incompatible, invalidOutput, destination, overflow, staleProfile,
+    case pendingRedactions, changed, protected, unavailable, incompatible, invalidOutput, destination, overflow, staleProfile,
         invalidMark, noFields, incomplete
 
     var errorDescription: String? {
         switch self {
+        case .pendingRedactions: "Open Redact to review or remove pending regions first."
         case .incomplete: "Resolve pending answers, required fields and overflow before signing."
         case .staleProfile: "The profile changed. Choose it again to refresh the suggestions."
         case .invalidMark:
@@ -31,12 +32,20 @@ struct OverlayText: Codable, Equatable, Identifiable {
     var text: String
 }
 
+struct RedactionRegion: Codable, Equatable, Identifiable {
+    var id = UUID()
+    let page: Int
+    var bounds: CGRect
+}
+
 struct Answers: Codable, Equatable {
     var fields: [String: String] = [:]
     var overlays: [OverlayText] = []
     var layouts: [Int: [BlankField]]?
     var review: Review?
     var marks: [PageMark]?
+    var redactions: [RedactionRegion]?
+    var hasRedactions: Bool { redactions?.isEmpty == false }
 }
 
 struct SourceStamp: Codable, Equatable {
