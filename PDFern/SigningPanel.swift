@@ -72,6 +72,7 @@ struct SigningPanel: View {
                         Text("Document changed. Review it before signing again.").foregroundStyle(.orange)
                         Button("Continue Without Signing", action: editor.continueUnsigned)
                     }
+                    TodayActions(editor: editor)
                     Picker("Method", selection: $mode) {
                         ForEach(Method.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.labelsHidden().pickerStyle(.segmented)
@@ -202,10 +203,16 @@ struct SigningPanel: View {
                     editor.previewMark(resized)
                 }), in: 72...252
         ).accessibilityLabel("Signature width")
-        Toggle("Include today’s date", isOn: $addDate).onChange(of: addDate) {
-            var changed = mark
-            changed.date = addDate ? Date().formatted(date: .numeric, time: .omitted) : nil
-            editor.previewMark(changed)
+        if editor.hasDateSpace(on: mark.page) && mark.date == nil {
+            if editor.todayTargets.contains(where: { $0.page == mark.page }) {
+                Text("Cancel the preview to fill the form’s date line before signing.").font(.callout)
+            }
+        } else {
+            Toggle("Include today’s date", isOn: $addDate).onChange(of: addDate) {
+                var changed = mark
+                changed.date = addDate ? FormDate.today(Date(), mask: editor.pageDateFormat(mark.page)) : nil
+                editor.previewMark(changed)
+            }
         }
         if let date = mark.date { Text(date) }
         if mode != .saved {

@@ -1,0 +1,168 @@
+import CryptoKit
+import PDFKit
+import SwiftUI
+import Vision
+import XCTest
+
+@testable import PDFern
+
+@MainActor
+final class FormDateTests: XCTestCase {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let key = SymmetricKey(size: .bits256)
+    var fixedDay: Date {
+        Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 12))!
+    }
+
+    func testTodayIsAnOfferOnBothFictionalPDFs() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["Form", "Scan"] {
+            let url = try XCTUnwrap(
+                Bundle(for: Self.self).url(forResource: "Northbank-" + name, withExtension: "pdf"))
+            let bytes = try Data(contentsOf: url)
+            let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+            defer { reader.close() }
+            let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
+            let vault = ProfileVault(file: root.appendingPathComponent("people")) { [key] _ in key }
+            let editor = try Editor(url: url, view: reader.view, store: store, profileVault: vault)
+            reader.editor = editor
+            reader.startScanning(frozen: nil)
+            editor.openInspector(.setup)
+            let deadline = ContinuousClock.now + .seconds(60)
+            while reader.scans?.running == true && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            XCTAssertNil(editor.draft)
+            XCTAssertEqual(editor.todayTargets.count, 1, name)
+            let target = try XCTUnwrap(editor.todayTargets.first)
+            XCTAssertEqual(target.bounds.minX, 404, accuracy: 2)
+            XCTAssertEqual(target.bounds.minY, 84, accuracy: 2)
+            try editor.useToday(target, now: fixedDay)
+            let value = try XCTUnwrap(editor.draft?.answers.overlays.first?.text)
+            XCTAssertEqual(value, "12/31/2026")
+            XCTAssertEqual(value, FormDate.today(fixedDay, mask: target.format))
+            XCTAssertTrue(editor.todayTargets.isEmpty)
+            XCTAssertThrowsError(try editor.useToday(target, now: fixedDay))
+            XCTAssertNil(editor.draft?.signatures)
+            editor.undo()
+            XCTAssertEqual(editor.todayTargets.count, 1)
+            editor.undo(redo: true)
+            XCTAssertTrue(editor.flush())
+            let saved = try XCTUnwrap(store.restore()?.0)
+            XCTAssertEqual(saved.answers.overlays.first?.text, value)
+            let exported = try ExportJob(source: bytes, draft: saved, kind: .flat).render()
+            XCTAssertTrue(PDFDocument(data: exported)?.string?.contains(value) == true)
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+    }
+
+    func testFormatsAndIntent() {
+        for label in [
+            "Date of birth", "Expiration date", "Arrival date", "Date", "Fecha de nacimiento",
+            "Appointment date", "Start date",
+        ] {
+            XCTAssertFalse(FormDate.isToday(label), label)
+        }
+        for label in [
+            "Date signed", "Today's date (MM/DD/YYYY)", "fecha de hoy", "Application date", "signatureDate",
+            "Date of signing",
+        ] {
+            XCTAssertTrue(FormDate.isToday(label), label)
+        }
+        for name in ["signature", "dateOfBirth", "email", "expirationDate", "consent"] {
+            let field = Editor.Field(
+                id: name, page: 0, bounds: .zero, value: "", limit: 0, font: nil,
+                required: false, hint: nil, printed: "Date", besideSignature: true)
+            XCTAssertFalse(field.requestsToday, name)
+        }
+        XCTAssertTrue(FormDate.isToday("Date", besideSignature: true))
+        XCTAssertFalse(FormDate.isToday("Birth date", besideSignature: true))
+        XCTAssertEqual(FormDate.mask("Fecha de nacimiento (dd / mm / aaaa)"), "DD/MM/YYYY")
+        XCTAssertEqual(FormDate.today(fixedDay, mask: "MM/DD/YYYY"), "12/31/2026")
+        XCTAssertEqual(FormDate.today(fixedDay, mask: "DD-MM-YY"), "31-12-26")
+        XCTAssertEqual(FormDate.today(fixedDay, mask: "YYYY.MM.DD"), "2026.12.31")
+        XCTAssertEqual(FormDate.conversions("04/05/1991", mask: "YYYY-MM-DD"), ["1991-04-05", "1991-05-04"])
+        XCTAssertTrue(FormDate.conversions("2023-02-29", mask: "DD/MM/YYYY").isEmpty)
+    }
+
+    func testDatedWidgetDoesNotReplaceManualInput() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("dates.pdf")
+        let pdf = PDFDocument()
+        let page = PDFPage()
+        pdf.insert(page, at: 0)
+        for (i, name) in ["todayDate", "dateOfBirth", "expirationDate", "applicationDate"].enumerated() {
+            let field = PDFAnnotation(
+                bounds: CGRect(x: 30, y: 100 + 50 * i, width: 200, height: 28), forType: .widget,
+                withProperties: nil)
+            field.widgetFieldType = .text
+            field.fieldName = name
+            field.font = NSFont.systemFont(ofSize: 12)
+            field.setValue(name + " (DD.MM.YYYY)", forAnnotationKey: .widgetTextLabelUI)
+            if name == "applicationDate" { field.widgetStringValue = "22.03.2026" }
+            page.addAnnotation(field)
+        }
+        try XCTUnwrap(pdf.dataRepresentation()).write(to: url)
+        let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+        defer { reader.close() }
+        let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
+        let editor = try Editor(url: url, view: reader.view, store: store)
+        editor.toggle()
+        XCTAssertEqual(editor.todayTargets.map(\.id), ["todayDate"])
+        let target = try XCTUnwrap(editor.todayTargets.first)
+        try editor.useToday(target, now: fixedDay)
+        XCTAssertEqual(editor.draft?.answers.fields, ["todayDate": "31.12.2026"])
+        editor.select(.field("todayDate"))
+        editor.update("03.04.2001")
+        editor.finish()
+        XCTAssertThrowsError(try editor.useToday(target, now: fixedDay))
+        XCTAssertEqual(editor.draft?.answers.fields["todayDate"], "03.04.2001")
+        XCTAssertTrue(editor.flush())
+    }
+
+    func testSavedReviewKeepsAutofillVisible() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Northbank-Form", withExtension: "pdf"))
+        let vault = ProfileVault(file: root.appendingPathComponent("people")) { [key] _ in key }
+        let profile = try vault.save(Profile(name: "Example", notes: "Born 04/05/1991"), creating: true)
+        let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
+        let first = Reader(access: FileAccess(url), document: try Application.load(url))
+        let initial = try Editor(url: url, view: first.view, store: store, profileVault: vault)
+        try initial.propose(profile: profile, referenceIDs: [])
+        let dob = try XCTUnwrap(initial.review?.items.first { $0.id == "dateOfBirth" })
+        XCTAssertEqual(Set(dob.candidates.map(\.value)), ["04/05/1991", "05/04/1991"])
+        XCTAssertNil(initial.proposal("dateOfBirth"))
+        XCTAssertTrue(initial.flush())
+        first.close()
+        let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+        reader.editor = try Editor(
+            url: url, view: reader.view, store: store, restored: store.restore(), profileVault: vault)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760), styleMask: [.titled, .closable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        window.contentView = host
+        window.orderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        for width: CGFloat in [1040, 660] {
+            window.setContentSize(NSSize(width: width, height: 720))
+            try await Task.sleep(for: .milliseconds(150))
+            let toolbar = CGRect(
+                x: 0, y: host.isFlipped ? 0 : host.bounds.height - 90, width: width, height: 90)
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: toolbar))
+            host.cacheDisplay(in: toolbar, to: bitmap)
+            let request = VNRecognizeTextRequest()
+            request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
+            let labels = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
+                separator: " ")
+            XCTAssertTrue(labels.contains("Autofill"), "Buttons at \(width) · \(labels)")
+            XCTAssertTrue(labels.contains("Review"), "Buttons at \(width) · \(labels)")
+        }
+    }
+}

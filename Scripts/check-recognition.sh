@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p .build
 run="$(mktemp -d "$PWD/.build/recognition.XXXXXX")"
 echo "$run"
-swiftc -O -module-cache-path .build/modules PDFern/{WorkingCopy,Markup,RecentStore,Profiles,Autofill,Signature,Export,PDFKitOutput,Recognition,BlankField,SearchablePDF}.swift Experiments/RecognitionProbe.swift -o "$run/probe"
+swiftc -O -module-cache-path .build/modules PDFern/{WorkingCopy,Markup,RecentStore,Profiles,Autofill,FormDate,Signature,Export,PDFKitOutput,Recognition,BlankField,SearchablePDF}.swift Experiments/RecognitionProbe.swift -o "$run/probe"
 "$run/probe" "$run"
 for name in Mixed Rotated Northbank-Scan; do
   source="$run/$name.pdf"

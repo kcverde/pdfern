@@ -2,6 +2,7 @@ import AppKit
 
 extension Application: NSMenuItemValidation {
     enum Command: String, CaseIterable {
+        case autofill = "Autofill…"
         case markup = "Markup"
         case organize = "Organize & Export…"
         case ask = "Ask PDF"
@@ -26,6 +27,7 @@ extension Application: NSMenuItemValidation {
 
         var key: String {
             switch self {
+            case .autofill: "7"
             case .markup: "3"
             case .organize: "4"
             case .ask: "5"
@@ -102,7 +104,7 @@ extension Application: NSMenuItemValidation {
         view.addItem(.separator())
         add(view, "Enter Full Screen", "f", #selector(NSWindow.toggleFullScreen(_:)))
         view.items.last?.keyEquivalentModifierMask = [.control, .command]
-        commands(menu("Tools"), [.markup, .organize, .ask, .compare, .separate])
+        commands(menu("Tools"), [.autofill, .markup, .organize, .ask, .compare, .separate])
         let go = menu("Go")
         commands(go, [.back, .forward, .previous, .next, .first, .last])
         let window = menu("Window")
@@ -121,7 +123,7 @@ extension Application: NSMenuItemValidation {
         guard item.action == #selector(runCommand(_:)) else { return true }
         guard let reader = active, let command = Command(rawValue: item.title) else { return false }
         switch command {
-        case .markup, .organize: return reader.editor != nil
+        case .autofill, .markup, .organize: return reader.editor != nil
         case .ask: return !reader.document.isEncrypted && reader.document.allowsCopying
         case .compare: return current?.secondary == nil
         case .separate: return current?.secondary != nil
@@ -143,6 +145,7 @@ extension Application: NSMenuItemValidation {
     @objc private func runCommand(_ item: NSMenuItem) {
         guard let reader = active, let command = Command(rawValue: item.title) else { return }
         switch command {
+        case .autofill: reader.editor?.openInspector(.setup)
         case .markup: reader.editor?.openInspector(.markup)
         case .organize: reader.organize(beside: current?.available.first { $0 !== reader })
         case .ask: reader.ask()
