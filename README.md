@@ -4,9 +4,9 @@
 
 A native, offline PDF reader and form editor for Mac. Fill in a document, close it mid-edit and come back later. Export a separate copy while keeping the original intact.
 
-**Milestone 2 · Working copies** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
+**Milestone 3 · Local recognition** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
-Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. PDFKit can recognize some scanned text on supported Macs. Dedicated OCR and profile assistance are later milestones. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
+Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Profile assistance is a later milestone. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
 ## Build and install
 
@@ -15,7 +15,7 @@ Open [PDFern.xcodeproj](PDFern.xcodeproj) in Xcode and run the PDFern scheme, or
 ```sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
-open release/PDFern-0.2.0.dmg
+open release/PDFern-0.3.0.dmg
 ```
 
 Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
@@ -26,17 +26,26 @@ Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad
 2. Choose **Add Text**, click a blank area and enter some text. Click the text again to change or remove it. Try the Undo and Redo arrows.
 3. Close and reopen the same PDF. The answers and undo history should return. Use the ellipsis menu to discard the local working copy. Clearing Recents leaves saved work intact.
 4. Choose **Export** and pick a new filename. Editable PDF keeps compatible fields and text annotations. Flattened PDF paints them into the pages. Flattening does not redact sensitive content.
-5. On [the image-only scan](Reference/Northbank-Scan.pdf), choose **Fill** and click a spot on the page. Manual placement works without OCR.
+
+### Try a scanned form
+
+1. Open [the image-only scan](Reference/Northbank-Scan.pdf). Press ⌘F and search for “License plate”. Results include recognized text as pages finish processing.
+2. Press ⌘2 or choose **View → Recognized Text and Fields**. In **Text**, select and copy a line or use the target icon to locate it on the page. Automatic language detection can be overridden with English or Spanish.
+3. Switch to **Fields**. Click a box to fill it. Drag the outline to move it or use its right edge to resize. The sidebar also offers position and size controls, roles, reading order, and manual field creation and removal.
+4. Choose **Save Blank Template**. Open a second copy of the same blank scan, press ⌘2 and select **Fields → Preview Template**. Check the orange outlines and choose **Apply Template**. Only matching page layouts are eligible. No answers travel with the template.
+5. Choose **Export → Searchable PDF** when recognition finishes. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
+
+Recognition results stay in memory while the document is open. Templates are encrypted locally and match the rendered blank page. A different scan or a changed revision can require a new layout. Detection targets rectangular single-line boxes. Use **Add Field** for missed locations.
 
 This version edits ordinary, printable single-line text fields and adds single-line text annotations on unrotated pages. Encrypted files, detected signatures, XFA and rotated documents are excluded from editing. Other form controls and existing annotations are outside the editor’s scope. Export can refuse a file if its structure or content cannot be verified. Keep the original in place. Moving or renaming it can prevent automatic draft lookup.
 
 Recents stores up to 20 read-only security-scoped bookmarks in an encrypted file under the app’s Application Support folder. The key stays in the Mac keychain. A differently signed build may require renewed Keychain access. Page previews are generated in memory and skipped for encrypted files. If a bookmark is stale, locate the source again with Open PDF.
 
-See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Milestone 3 covers OCR and scanned forms.
+See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Milestone 4 covers profile-based suggestions, review and signatures.
 
 ## Checking exports
 
-Run `./Scripts/check-working-copy.sh` with Xcode, Python 3, qpdf and Poppler installed. It exercises both export types against both fictional fixtures and leaves the results and renderings under `.build/`.
+Run `./Scripts/check-recognition.sh` to check bilingual extraction, scanned form detection and pixel comparisons, including a rotated and cropped page. Run `./Scripts/check-working-copy.sh` with Xcode, Python 3, qpdf and Poppler installed. It exercises both export types against both fictional fixtures and leaves the results and renderings under `.build/`.
 
 ## Prototype and experiments
 

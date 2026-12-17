@@ -27,6 +27,7 @@ struct OverlayText: Codable, Equatable, Identifiable {
 struct Answers: Codable, Equatable {
     var fields: [String: String] = [:]
     var overlays: [OverlayText] = []
+    var layouts: [Int: [BlankField]]?
 }
 
 struct SourceStamp: Codable, Equatable {

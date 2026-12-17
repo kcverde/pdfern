@@ -10,18 +10,24 @@
 		01E16BE3A47E85A9BED2AAB1 /* RecentStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4709AF1FD48DE3C7B4D2ADDE /* RecentStore.swift */; };
 		07B6C43B2AC38CCFADE3F512 /* PDFKitOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC8618507F52F3F908C656A7 /* PDFKitOutput.swift */; };
 		0961983F47EC8150682D8D61 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = 8BCF18B523C8A94886205434 /* AppIcon.icns */; };
+		1FFFC83261219FA866136BEF /* ScanIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1315362C3479A40EE6B1DA4F /* ScanIndex.swift */; };
 		4717F704FFD5DB6DC45C8655 /* Menus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 322BEFE6956969EE22804CAA /* Menus.swift */; };
 		4793A4DA8A61B15F28C82744 /* EditBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2220FD8AB4FEC1BB7DD4C31C /* EditBar.swift */; };
+		48359DECF0CC44B9C3AD06A5 /* ScanPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4F681825F1E9449B83C1E52 /* ScanPanel.swift */; };
+		4B2A1AAEACFAFC9B2287E7E3 /* BlankField.swift in Sources */ = {isa = PBXBuildFile; fileRef = A08691A3431B273CFDEE79DA /* BlankField.swift */; };
 		60A500C9344B66FF2E8293A6 /* ReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B27CE5E11614E4425A825FA /* ReaderTests.swift */; };
 		66435ACD7EB0F79DD36AC90C /* Reader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 500BDBE5F6C2D9A39887B50D /* Reader.swift */; };
 		6CFEC7FA8DC89ACFC9AC4889 /* Northbank-Scan.pdf in Resources */ = {isa = PBXBuildFile; fileRef = 0E763648F5F0FA5AFB4783DB /* Northbank-Scan.pdf */; };
+		8140FA06B5B15601D18D5E2A /* RecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F65209092A1109E46079E3E /* RecognitionTests.swift */; };
 		833065840D019B1C7426849E /* PDFern.png in Resources */ = {isa = PBXBuildFile; fileRef = 19AF8532EF677E026D4251B6 /* PDFern.png */; };
 		8D68E6D7F1614C7F2D9483B4 /* WorkingCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 633EB05DC7EA362567D86E5B /* WorkingCopyTests.swift */; };
 		90391D106B4F7839AB287DD7 /* Editor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4955527571AFDEE812CC1903 /* Editor.swift */; };
 		AB4CFDA01A1BF0B1CCC970F7 /* Northbank-Form.pdf in Resources */ = {isa = PBXBuildFile; fileRef = C0E18FE7C688EFE53B09C2A1 /* Northbank-Form.pdf */; };
+		BFD893508CF57535F978E454 /* Recognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E7606FBA42037373F9E5A24 /* Recognition.swift */; };
 		CE7DE7B87D5FAD2E6FCC759A /* Export.swift in Sources */ = {isa = PBXBuildFile; fileRef = 822553C5B643EE998B694A55 /* Export.swift */; };
 		D9751CFD51395B0FE926CAFE /* ReaderScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBB23A96D6E6B787B71149C8 /* ReaderScreen.swift */; };
 		E5E708C553078ED52547BA7A /* Recents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C5D9807A15659CEA7350D15 /* Recents.swift */; };
+		ED9E235ADEED635D456E0552 /* SearchablePDF.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6E0E93FA747E742517CF7BF /* SearchablePDF.swift */; };
 		EE05CF7EBC7F343AB0E40042 /* Application.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B2D0FE6BEFEF2E2310EFEC1 /* Application.swift */; };
 		FED46F99E50A4845AFEAFB4B /* WorkingCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FB3AE3F0FE8E7F473793854 /* WorkingCopy.swift */; };
 /* End PBXBuildFile section */
@@ -39,6 +45,7 @@
 /* Begin PBXFileReference section */
 		0B2D0FE6BEFEF2E2310EFEC1 /* Application.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Application.swift; sourceTree = "<group>"; };
 		0E763648F5F0FA5AFB4783DB /* Northbank-Scan.pdf */ = {isa = PBXFileReference; lastKnownFileType = image.pdf; path = "Northbank-Scan.pdf"; sourceTree = "<group>"; };
+		1315362C3479A40EE6B1DA4F /* ScanIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanIndex.swift; sourceTree = "<group>"; };
 		19AF8532EF677E026D4251B6 /* PDFern.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = PDFern.png; sourceTree = "<group>"; };
 		2220FD8AB4FEC1BB7DD4C31C /* EditBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditBar.swift; sourceTree = "<group>"; };
 		26FADCE1189758ECC81EB84C /* PDFern.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PDFern.entitlements; sourceTree = "<group>"; };
@@ -47,15 +54,20 @@
 		3C5D9807A15659CEA7350D15 /* Recents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recents.swift; sourceTree = "<group>"; };
 		4709AF1FD48DE3C7B4D2ADDE /* RecentStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentStore.swift; sourceTree = "<group>"; };
 		4955527571AFDEE812CC1903 /* Editor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Editor.swift; sourceTree = "<group>"; };
+		4F65209092A1109E46079E3E /* RecognitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecognitionTests.swift; sourceTree = "<group>"; };
 		500BDBE5F6C2D9A39887B50D /* Reader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Reader.swift; sourceTree = "<group>"; };
 		633EB05DC7EA362567D86E5B /* WorkingCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkingCopyTests.swift; sourceTree = "<group>"; };
 		68F1984BBB33C6B0D35020D2 /* PDFernTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PDFernTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		6E7606FBA42037373F9E5A24 /* Recognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recognition.swift; sourceTree = "<group>"; };
 		7FB3AE3F0FE8E7F473793854 /* WorkingCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkingCopy.swift; sourceTree = "<group>"; };
 		822553C5B643EE998B694A55 /* Export.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Export.swift; sourceTree = "<group>"; };
 		8BCF18B523C8A94886205434 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
+		A08691A3431B273CFDEE79DA /* BlankField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlankField.swift; sourceTree = "<group>"; };
 		AC8618507F52F3F908C656A7 /* PDFKitOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFKitOutput.swift; sourceTree = "<group>"; };
 		BBB23A96D6E6B787B71149C8 /* ReaderScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderScreen.swift; sourceTree = "<group>"; };
 		C0E18FE7C688EFE53B09C2A1 /* Northbank-Form.pdf */ = {isa = PBXFileReference; lastKnownFileType = image.pdf; path = "Northbank-Form.pdf"; sourceTree = "<group>"; };
+		C4F681825F1E9449B83C1E52 /* ScanPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanPanel.swift; sourceTree = "<group>"; };
+		C6E0E93FA747E742517CF7BF /* SearchablePDF.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchablePDF.swift; sourceTree = "<group>"; };
 		C8A9652B963BF3186B5D0A0D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		D0FCBDBECDF6BCCCBCF0F8C2 /* PDFern.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PDFern.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -95,6 +107,7 @@
 			children = (
 				8BCF18B523C8A94886205434 /* AppIcon.icns */,
 				0B2D0FE6BEFEF2E2310EFEC1 /* Application.swift */,
+				A08691A3431B273CFDEE79DA /* BlankField.swift */,
 				2220FD8AB4FEC1BB7DD4C31C /* EditBar.swift */,
 				4955527571AFDEE812CC1903 /* Editor.swift */,
 				822553C5B643EE998B694A55 /* Export.swift */,
@@ -106,6 +119,10 @@
 				BBB23A96D6E6B787B71149C8 /* ReaderScreen.swift */,
 				3C5D9807A15659CEA7350D15 /* Recents.swift */,
 				4709AF1FD48DE3C7B4D2ADDE /* RecentStore.swift */,
+				6E7606FBA42037373F9E5A24 /* Recognition.swift */,
+				1315362C3479A40EE6B1DA4F /* ScanIndex.swift */,
+				C4F681825F1E9449B83C1E52 /* ScanPanel.swift */,
+				C6E0E93FA747E742517CF7BF /* SearchablePDF.swift */,
 				7FB3AE3F0FE8E7F473793854 /* WorkingCopy.swift */,
 			);
 			path = PDFern;
@@ -115,6 +132,7 @@
 			isa = PBXGroup;
 			children = (
 				3B27CE5E11614E4425A825FA /* ReaderTests.swift */,
+				4F65209092A1109E46079E3E /* RecognitionTests.swift */,
 				633EB05DC7EA362567D86E5B /* WorkingCopyTests.swift */,
 			);
 			path = PDFernTests;
@@ -232,6 +250,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				60A500C9344B66FF2E8293A6 /* ReaderTests.swift in Sources */,
+				8140FA06B5B15601D18D5E2A /* RecognitionTests.swift in Sources */,
 				8D68E6D7F1614C7F2D9483B4 /* WorkingCopyTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -241,6 +260,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				EE05CF7EBC7F343AB0E40042 /* Application.swift in Sources */,
+				4B2A1AAEACFAFC9B2287E7E3 /* BlankField.swift in Sources */,
 				4793A4DA8A61B15F28C82744 /* EditBar.swift in Sources */,
 				90391D106B4F7839AB287DD7 /* Editor.swift in Sources */,
 				CE7DE7B87D5FAD2E6FCC759A /* Export.swift in Sources */,
@@ -250,6 +270,10 @@
 				D9751CFD51395B0FE926CAFE /* ReaderScreen.swift in Sources */,
 				01E16BE3A47E85A9BED2AAB1 /* RecentStore.swift in Sources */,
 				E5E708C553078ED52547BA7A /* Recents.swift in Sources */,
+				BFD893508CF57535F978E454 /* Recognition.swift in Sources */,
+				1FFFC83261219FA866136BEF /* ScanIndex.swift in Sources */,
+				48359DECF0CC44B9C3AD06A5 /* ScanPanel.swift in Sources */,
+				ED9E235ADEED635D456E0552 /* SearchablePDF.swift in Sources */,
 				FED46F99E50A4845AFEAFB4B /* WorkingCopy.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -288,13 +312,13 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = PDFern/PDFern.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				INFOPLIST_FILE = PDFern/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.kverde.PDFern;
 				SDKROOT = macosx;
 			};
@@ -306,13 +330,13 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = PDFern/PDFern.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				INFOPLIST_FILE = PDFern/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.kverde.PDFern;
 				SDKROOT = macosx;
 			};

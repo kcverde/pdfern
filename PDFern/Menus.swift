@@ -6,6 +6,7 @@ extension Application: NSMenuItemValidation {
         case nextHit = "Find Next"
         case previousHit = "Find Previous"
         case pages = "Toggle Thumbnails"
+        case scan = "Recognized Text and Fields"
         case larger = "Zoom In"
         case smaller = "Zoom Out"
         case actual = "Actual Size"
@@ -23,6 +24,7 @@ extension Application: NSMenuItemValidation {
             case .find: "f"
             case .nextHit, .previousHit: "g"
             case .pages: "1"
+            case .scan: "2"
             case .larger: "="
             case .smaller: "-"
             case .actual: "0"
@@ -86,7 +88,7 @@ extension Application: NSMenuItemValidation {
         edit.addItem(.separator())
         commands(edit, [.find, .nextHit, .previousHit])
         let view = menu("View")
-        commands(view, [.pages, .larger, .smaller, .actual, .fit, .width])
+        commands(view, [.pages, .scan, .larger, .smaller, .actual, .fit, .width])
         view.addItem(.separator())
         add(view, "Enter Full Screen", "f", #selector(NSWindow.toggleFullScreen(_:)))
         view.items.last?.keyEquivalentModifierMask = [.control, .command]
@@ -108,6 +110,7 @@ extension Application: NSMenuItemValidation {
         guard item.action == #selector(runCommand(_:)) else { return true }
         guard let reader = active, let command = Command(rawValue: item.title) else { return false }
         switch command {
+        case .scan: return reader.scans != nil
         case .nextHit, .previousHit: return !reader.hits.isEmpty
         case .back: return reader.view.canGoBack
         case .forward: return reader.view.canGoForward
@@ -129,6 +132,7 @@ extension Application: NSMenuItemValidation {
         case .nextHit: reader.step(1)
         case .previousHit: reader.step(-1)
         case .pages: reader.togglePages()
+        case .scan: reader.toggleScan()
         case .larger: reader.view.zoomIn(nil)
         case .smaller: reader.view.zoomOut(nil)
         case .actual:

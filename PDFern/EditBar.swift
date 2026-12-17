@@ -87,14 +87,15 @@ struct EditTools: View {
         Button(editor.showing ? "Done" : "Fill", systemImage: "pencil", action: editor.toggle)
             .help("Fill a text field or place text on a page")
         Menu {
-            Button("Editable PDF…") { editor.export(.editable) }
-            Button("Flattened PDF…") { editor.export(.flat) }
+            Button("Searchable PDF…", action: editor.exportSearchable).disabled(editor.scans?.ready != true)
+            Button("Editable PDF…") { editor.export(.editable) }.disabled(!editor.hasDraft)
+            Button("Flattened PDF…") { editor.export(.flat) }.disabled(!editor.hasDraft)
             Divider()
             Text("Editable answers can be changed. Flattening does not redact content.")
         } label: {
             Label("Export", systemImage: "square.and.arrow.up")
         }
-        .fixedSize().disabled(!editor.hasDraft || editor.exporting || editor.overflow)
+        .fixedSize().disabled(editor.exporting || editor.overflow)
         .alert(
             "PDFern",
             isPresented: Binding(

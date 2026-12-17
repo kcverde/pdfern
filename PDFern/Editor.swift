@@ -66,6 +66,9 @@ final class Editor {
             didSubmit = true
             refresh()
         }
+        view.onFieldDrag = { [weak self] page, start, point, end in
+            self?.dragField(page: page, from: start, to: point, end: end)
+        }
         view.onPageClick = { [weak self] page, point in self?.click(page: page, at: point) ?? false }
     }
 
@@ -100,16 +103,244 @@ final class Editor {
         try prepare(bytes)
     }
 
+    var scans: ScanIndex?
+    private var guides: [PDFAnnotation] = []
+    private(set) var addingField = false
+    private(set) var preview: [BlankField]?
+    private var previewPage: Int?
+    var chosen: UUID?
+    var templateNote: String?
+    var templates = TemplateStore()
+
+    func blanks(_ index: Int) -> [BlankField] {
+        if let preview, previewPage == index { return preview }
+        return draft?.answers.layouts?[index] ?? scans?.pages[index]?.fields ?? []
+    }
+
+    func clearGuides() {
+        let previous = guides
+        guides = []
+        let page = previous.first?.page
+        for mark in previous { mark.page?.removeAnnotation(mark) }
+        if let page { view.annotationsChanged(on: page) }
+    }
+
+    func showGuides(_ index: Int) {
+        clearGuides()
+        if previewPage != index {
+            preview = nil
+            previewPage = nil
+        }
+        guard showing, let scan = scans?.pages[index], let page = view.document?.page(at: index) else { return }
+        for field in blanks(index) {
+            let mark = PDFAnnotation(bounds: scan.pageRect(field.unit), forType: .square, withProperties: nil)
+            let color: NSColor = preview != nil ? .systemOrange : .systemBlue
+            mark.color = color.withAlphaComponent(chosen == field.id ? 1 : 0.6)
+            mark.interiorColor = color.withAlphaComponent(chosen == field.id ? 0.13 : 0.04)
+            mark.shouldPrint = false
+            let border = PDFBorder()
+            border.lineWidth = chosen == field.id ? 1.5 : 0.75
+            border.style = .dashed
+            border.dashPattern = [4, 3]
+            mark.border = border
+            guides.append(mark)
+            page.addAnnotation(mark)
+        }
+        if !guides.isEmpty { view.annotationsChanged(on: page) }
+    }
+
+    func leaveFieldTools() {
+        addingField = false
+        endPreview(apply: false)
+    }
+
+    func inspectFields(_ index: Int) {
+        do {
+            try begin()
+            finish()
+            showing = true
+            chosen = blanks(index).first?.id
+            showGuides(index)
+        } catch { message = error.localizedDescription }
+    }
+
+    func fill(_ field: BlankField, on index: Int) {
+        guard let scan = scans?.pages[index], preview == nil else { return }
+        addingField = false
+        let rect = scan.pageRect(field.unit)
+        pending = OverlayText(id: field.id, page: index, bounds: rect, text: "")
+        chosen = field.id
+        select(.text(field.id))
+        showGuides(index)
+        if let page = view.document?.page(at: index), !view.visiblePages.contains(page) {
+            view.go(to: rect, on: page)
+        }
+    }
+
+    // A drag previews the outline only. Commit one undo step on mouse-up.
+    func dragField(page: PDFPage, from start: CGPoint, to point: CGPoint, end: Bool) {
+        guard showing, preview == nil, case .text(let id) = target, chosen == id,
+            let pdf = view.document, let scan = scans?.pages[pdf.index(for: page)]
+        else { return }
+        let index = pdf.index(for: page)
+        var items = blanks(index)
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        let original = scan.pageRect(items[i].unit)
+        guard original.contains(start) else { return }
+        let dx = point.x - start.x
+        let dy = point.y - start.y
+        if hypot(dx, dy) * view.scaleFactor < 3 {
+            if end { indicate(page: index, bounds: original) }
+            return
+        }
+        let crop = scan.crop
+        var rect = original
+        if start.x > original.maxX - min(original.width / 3, 10 / view.scaleFactor) {
+            rect.size.width = max(24, min(original.width + dx, crop.maxX - original.minX))
+            rect.size.height = max(14, min(original.height + dy, crop.maxY - original.minY))
+        } else {
+            rect.origin.x = max(crop.minX, min(original.minX + dx, crop.maxX - original.width))
+            rect.origin.y = max(crop.minY, min(original.minY + dy, crop.maxY - original.height))
+        }
+        if !end {
+            indicator?.bounds = rect
+            return
+        }
+        items[i].unit = CGRect(
+            x: (rect.minX - crop.minX) / crop.width, y: (rect.minY - crop.minY) / crop.height,
+            width: rect.width / crop.width, height: rect.height / crop.height)
+        changeLayout(items, on: index)
+    }
+
+    func addField() {
+        finish()
+        addingField = true
+    }
+
+    func changeLayout(_ fields: [BlankField], on index: Int) {
+        guard let scan = scans?.pages[index], let stamp, let source else { return }
+        addingField = false
+        let old = blanks(index)
+        guard
+            fields.allSatisfy({ field in
+                let rect = scan.pageRect(field.unit)
+                return rect.width >= 24 && rect.height >= 14
+                    && scan.crop.insetBy(dx: -0.001, dy: -0.001).contains(rect)
+                    && !scan.widgets.contains { $0.intersects(rect) }
+            })
+        else {
+            message = "Keep fields on the page and clear of native form fields."
+            return
+        }
+        finish()
+        var current = draft ?? Draft(stamp: stamp, source: source)
+        var next = current.answers
+        var layouts = next.layouts ?? [:]
+        layouts[index] = fields
+        next.layouts = layouts
+        for field in old {
+            if let i = next.overlays.firstIndex(where: { $0.id == field.id && $0.page == index }) {
+                if let replacement = fields.first(where: { $0.id == field.id }) {
+                    next.overlays[i].bounds = scan.pageRect(replacement.unit)
+                } else {
+                    // Removing a guide never silently removes a filled answer.
+                    next.overlays[i].id = UUID()
+                }
+            }
+        }
+        guard next != current.answers else { return }
+        current.undo = Array((current.undo + [current.answers]).suffix(100))
+        current.redo.removeAll()
+        current.answers = next
+        draft = current
+        refresh()
+        schedule()
+    }
+
+    func saveTemplate(_ index: Int) {
+        guard let scan = scans?.pages[index] else { return }
+        do {
+            try templates.save(blanks(index), page: scan)
+            templateNote = "Blank template saved for matching pages."
+        } catch { message = "Couldn’t save the template. Check Keychain and disk access." }
+    }
+
+    func previewTemplate(_ index: Int) {
+        guard let scan = scans?.pages[index] else { return }
+        do {
+            finish()
+            // Give every application its own field identities, even on repeated pages.
+            preview = try templates.load(scan).map { BlankField(unit: $0.unit, role: $0.role) }
+            previewPage = index
+            showGuides(index)
+        } catch { message = "No readable template matches this page." }
+    }
+
+    func endPreview(apply: Bool) {
+        guard let fields = preview, let index = previewPage else { return }
+        preview = nil
+        previewPage = nil
+        if apply {
+            if let scan = scans?.pages[index],
+                draft?.answers.overlays.contains(where: { answer in
+                    answer.page == index && fields.contains { scan.pageRect($0.unit).intersects(answer.bounds) }
+                }) == true
+            {
+                message = "A template field overlaps an existing answer. Apply the template to a blank copy."
+                showGuides(index)
+                return
+            }
+            changeLayout(fields, on: index)
+            chosen = fields.first?.id
+        }
+        showGuides(index)
+    }
+
+    func exportSearchable() {
+        guard let scans, scans.ready, let digest = scans.digest, !exporting else { return }
+        view.window?.makeFirstResponder(nil)
+        finish()
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = url.deletingPathExtension().lastPathComponent + " - Searchable.pdf"
+        panel.message = "This copy flattens annotations and form fields. Recognized text may contain mistakes."
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        let original = url
+        let frozen = source
+        let snapshot = draft
+        let pages = scans.pages
+        exporting = true
+        Task {
+            defer { exporting = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let bytes = try frozen ?? Data(contentsOf: original)
+                    let job = SearchablePDF(source: bytes, digest: digest, pages: pages, draft: snapshot)
+                    try PDFDestinationWriter.write(to: destination, original: original, render: job.render)
+                }.value
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            } catch { message = error.localizedDescription }
+        }
+    }
+
     func toggle() {
         if showing {
             finish()
             showing = false
+            preview = nil
+            clearGuides()
             return
         }
         do {
             try begin()
             showing = true
-            if !fields.isEmpty { select(.field(fields[0].id), reveal: true) } else { placing = true }
+            let index = scans?.visible ?? 0
+            showGuides(index)
+            if let first = fields.first {
+                select(.field(first.id), reveal: true)
+            } else if scans == nil {
+                placing = true
+            }
         } catch { message = error.localizedDescription }
     }
 
@@ -122,6 +353,31 @@ final class Editor {
     func click(page: PDFPage, at point: CGPoint) -> Bool {
         guard let document = view.document else { return false }
         let index = document.index(for: page)
+        if preview != nil { return false }
+        if showing, !placing, let scan = scans?.pages[index] {
+            if addingField {
+                let box = scan.crop
+                let rect = CGRect(
+                    x: max(0, min((point.x - box.minX) / box.width, 1 - 140 / box.width)),
+                    y: max(0, min((point.y - box.minY - 11) / box.height, 1 - 22 / box.height)),
+                    width: 140 / box.width, height: 22 / box.height)
+                let added = BlankField(unit: rect)
+                changeLayout(blanks(index) + [added], on: index)
+                if blanks(index).contains(where: { $0.id == added.id }) {
+                    chosen = added.id
+                    showGuides(index)
+                }
+                return true
+            }
+            if let blank = blanks(index).first(where: { scan.pageRect($0.unit).contains(point) }),
+                draft?.answers.overlays.contains(where: {
+                    $0.page == index && $0.id != blank.id && $0.bounds.contains(point)
+                }) != true
+            {
+                fill(blank, on: index)
+                return true
+            }
+        }
         let widget = page.annotations.first {
             $0.type == "Widget" && $0.shouldDisplay && $0.widgetFieldType == .text && $0.bounds.contains(point)
         }
@@ -202,6 +458,13 @@ final class Editor {
 
     func advance(_ direction: Int) {
         let names = fields.map(\.id).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        if let page = scans?.visible, case .text(let id) = target {
+            let items = blanks(page)
+            if let i = items.firstIndex(where: { $0.id == id }) {
+                fill(items[(i + items.count + direction) % items.count], on: page)
+                return
+            }
+        }
         guard !names.isEmpty else {
             finish()
             return
@@ -240,6 +503,11 @@ final class Editor {
             next.fields[name] = input == fields.first(where: { $0.id == name })?.value ? nil : input
         case .text(let id):
             guard var item = baseline.overlays.first(where: { $0.id == id }) ?? pending else { return }
+            if !input.isEmpty && blanks(item.page).contains(where: { $0.id == id }) {
+                var layouts = next.layouts ?? [:]
+                layouts[item.page] = blanks(item.page)
+                next.layouts = layouts
+            }
             item.text = input
             next.overlays.removeAll { $0.id == id }
             if !input.isEmpty { next.overlays.append(item) }
@@ -274,6 +542,7 @@ final class Editor {
             refresh()
             schedule()
         }
+        addingField = false
         clearIndicator()
         baseline = nil
         originalRedo = []
@@ -332,6 +601,7 @@ final class Editor {
             changed.insert(item.page)
         }
         for index in changed { if let page = pdf.page(at: index) { view.annotationsChanged(on: page) } }
+        if let scans { showGuides(scans.visible) }
         view.needsDisplay = true
     }
 
@@ -406,6 +676,7 @@ final class Editor {
         saveFailed = false
         refresh()
         showing = false
+        clearGuides()
         if detached { view.window?.close() }
         source = nil
         fields = []

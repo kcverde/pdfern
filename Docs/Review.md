@@ -27,3 +27,11 @@ The release was exercised on an Apple silicon Mac running macOS 27.2.1, includin
 Gemini 4 Neon reviewed the working copy and export code. Changes following review included handling an empty draft directory during key creation, preserving edits when the external PDF changes, recovering from a failed save without trapping the user at quit, checking printable widgets and rejecting unsupported rotations before editing. The generated-output correction now handles free entries, nonzero generations and alternate line endings in classic cross-reference tables.
 
 Native tests cover editing, undo and redo across reopen, a hosted PDF window, source identity, save failure, discarded drafts, lost sources and both exports. Automated desktop interaction was unavailable for the final release, so the Save panel, keyboard focus and complete installed-app workflow still need a manual check. Other open checks include older macOS releases, complex forms, Unicode font coverage and external volumes.
+
+## Milestone 3 recognition review
+
+Gemini 4 Neon reviewed OCR, search, searchable export and template reuse. The review identified panel state that could survive closing Fields, collisions between blank templates and existing answers, accent handling after reopening, and premature empty search results. The reader now resets placement and preview state on panel changes, checks template overlap, respects manual text placement and merges recognized matches in page order. Native search and recognized search both accept unaccented queries.
+
+The worker now cancels active Vision requests, reuses completed language results and masks native text with padding in page coordinates. The searchable writer avoids duplicating recognized lines under edited answers and checks text survival in the final file. Annotated documents still require compatible permissions and form features. A rotated crop initially showed a difference in the original heading after the page was normalized. Preserving media, crop and rotation fixed that difference on the sample.
+
+The Mac test suite passed 26 tests. The independent probe verified bilingual extraction and matching Poppler renders at 96 dpi on three samples. Automated checks exercised the field drag logic and template workflow. Physical dragging, Save panel use and an installed-app walkthrough remain manual verification gaps.

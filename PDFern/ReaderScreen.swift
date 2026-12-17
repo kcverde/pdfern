@@ -19,6 +19,8 @@ struct ReaderScreen: View {
                 if let panel = reader.panel {
                     if panel == .pages {
                         Thumbnails(view: reader.view).frame(width: 174)
+                    } else if panel == .scan, let scans = reader.scans {
+                        ScanPanel(reader: reader, scans: scans).frame(width: 292)
                     } else {
                         SearchPanel(reader: reader).frame(width: 258)
                     }
@@ -102,6 +104,11 @@ struct ReaderScreen: View {
             }
             .menuStyle(.borderlessButton).frame(width: 36).accessibilityLabel("Page layout").help("Page layout")
             tool("Find (⌘F)", "magnifyingglass", active: reader.panel == .search, action: reader.showSearch)
+            if reader.scans != nil {
+                tool(
+                    "Recognized Text and Fields (⌘2)", "text.viewfinder", active: reader.panel == .scan,
+                    action: reader.toggleScan)
+            }
             if let editor = reader.editor {
                 EditTools(editor: editor)
             } else {
@@ -157,7 +164,7 @@ private struct SearchPanel: View {
                     } else if let selected = reader.selected {
                         Text("\(selected + 1) of \(reader.hits.count)")
                     } else {
-                        Text("No matches")
+                        Text(reader.scans?.running == true ? "Searching…" : "No matches")
                     }
                     Spacer()
                     Button("Previous Match", systemImage: "chevron.up") { reader.step(-1) }.disabled(
@@ -169,11 +176,17 @@ private struct SearchPanel: View {
                 .padding(.horizontal, 14).padding(.bottom, 10)
             }
             Divider()
+            if let scans = reader.scans, !scans.ready {
+                Text(
+                    scans.running ? "Recognizing text · \(scans.pending) pages left" : "Recognition incomplete"
+                )
+                .font(.caption).padding(6)
+            }
             if !reader.document.allowsCopying {
                 Text("This PDF restricts copying. Search previews are hidden.").font(.callout).padding()
             }
             if reader.hits.isEmpty {
-                Text("Search looks for embedded text. Image-only scans need text recognition.")
+                Text(reader.scans == nil ? "Search embedded text." : "Search embedded and recognized text.")
                     .foregroundStyle(.secondary).font(.callout).padding()
                 Spacer()
             } else {
@@ -182,7 +195,9 @@ private struct SearchPanel: View {
                         LazyVStack(alignment: .leading, spacing: 4) {
                             ForEach(reader.hits) { hit in
                                 Button {
-                                    reader.select(hit.id)
+                                    if let index = reader.hits.firstIndex(where: { $0.id == hit.id }) {
+                                        reader.select(index)
+                                    }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text("Page \(hit.page)").fontWeight(.semibold)
@@ -191,7 +206,7 @@ private struct SearchPanel: View {
                                         }
                                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                                         .background(
-                                            reader.selected == hit.id
+                                            reader.selectedHitID == hit.id
                                                 ? Color.accentColor.opacity(0.16) : .clear,
                                             in: RoundedRectangle(cornerRadius: 7)
                                         )
@@ -201,7 +216,7 @@ private struct SearchPanel: View {
                         }.padding(8)
                     }
                     .onChange(of: reader.selected) {
-                        if let selected = reader.selected { proxy.scrollTo(selected) }
+                        if let id = reader.selectedHitID { proxy.scrollTo(id) }
                     }
                 }
             }
@@ -210,7 +225,7 @@ private struct SearchPanel: View {
 
     private func highlight(_ snippet: String) -> AttributedString {
         var text = AttributedString(snippet)
-        if let match = text.range(of: reader.searchText, options: .caseInsensitive) {
+        if let match = text.range(of: reader.searchText, options: [.caseInsensitive, .diacriticInsensitive]) {
             text[match].backgroundColor = Color.yellow.opacity(0.45)
         }
         return text
