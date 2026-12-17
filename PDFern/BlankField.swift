@@ -11,9 +11,17 @@ struct BlankField: Codable, Equatable, Identifiable {
         case email = "Email"
         case date = "Date"
         case number = "Number"
+        case birth = "Date of birth"
+        case city = "City"
+        case region = "State and ZIP"
+        case plate = "License plate"
 
         static func inferred(from label: String) -> Self {
             let lower = label.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            if lower.contains("date of birth") || lower.contains("nacimiento") { return .birth }
+            if lower.contains("license plate") || lower.contains("matricula") { return .plate }
+            if lower == "city" || lower == "ciudad" { return .city }
+            if lower.contains("state") && lower.contains("zip") { return .region }
             if lower.contains("email") || lower.contains("correo") { return .email }
             if lower.contains("phone") || lower.contains("telefono") { return .phone }
             if lower.contains("address") || lower.contains("direccion") { return .address }

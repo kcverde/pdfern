@@ -11,6 +11,7 @@ final class Editor {
         let value: String
         let limit: Int
         let font: NSFont?
+        let required: Bool
     }
     enum Target: Hashable {
         case field(String)
@@ -53,8 +54,9 @@ final class Editor {
 
     init(
         url: URL, view: ReadingView, store: DraftStore, restored: (Draft, Data)? = nil,
-        detached: Bool = false
+        detached: Bool = false, profileVault: ProfileVault? = nil
     ) throws {
+        if let profileVault { vault = profileVault }
         self.url = url
         self.view = view
         self.store = store
@@ -63,6 +65,7 @@ final class Editor {
         if let (draft, data) = restored {
             try prepare(data)
             self.draft = draft
+            if draft.answers.review != nil { try? vault.load() }
             didSubmit = true
             refresh()
         }
@@ -90,7 +93,9 @@ final class Editor {
             guard let page = widget.page, let name = widget.fieldName else { return nil }
             return Field(
                 id: name, page: clean.index(for: page), bounds: widget.bounds,
-                value: widget.widgetStringValue ?? "", limit: widget.maximumLength, font: widget.font)
+                value: widget.widgetStringValue ?? "", limit: widget.maximumLength, font: widget.font,
+                required: ((widget.value(forAnnotationKey: .widgetFieldFlags) as? NSNumber)?.intValue ?? 0) & 2
+                    != 0)
         }
         source = data
     }
@@ -103,6 +108,20 @@ final class Editor {
         try prepare(bytes)
     }
 
+    enum Inspector { case setup, review, sign, learn }
+    var inspector: Inspector? {
+        didSet {
+            if oldValue == .sign && inspector != .sign { clearMarkPreview() }
+            if oldValue == .review && inspector != .review { clearIndicator() }
+        }
+    }
+    var vault = ProfileVault.shared
+    var selectedReviewID: String?
+    var pendingMark: VisualSignature?
+    private var markPreview: [PDFAnnotation] = []
+    private var provisional = Set<String>()
+    private var originalColors: [String: NSColor] = [:]
+    private var signedAnnotations: [PDFAnnotation] = []
     var scans: ScanIndex?
     private var guides: [PDFAnnotation] = []
     private(set) var addingField = false
@@ -238,6 +257,17 @@ final class Editor {
         var layouts = next.layouts ?? [:]
         layouts[index] = fields
         next.layouts = layouts
+        if var review = next.review {
+            review.items.removeAll { item in
+                item.page == index && item.overlay != nil && !fields.contains { $0.id == item.overlay }
+            }
+            for i in review.items.indices where review.items[i].page == index {
+                if let replacement = fields.first(where: { $0.id == review.items[i].overlay }) {
+                    review.items[i].bounds = scan.pageRect(replacement.unit)
+                }
+            }
+            next.review = review
+        }
         for field in old {
             if let i = next.overlays.firstIndex(where: { $0.id == field.id && $0.page == index }) {
                 if let replacement = fields.first(where: { $0.id == field.id }) {
@@ -300,9 +330,11 @@ final class Editor {
         guard let scans, scans.ready, let digest = scans.digest, !exporting else { return }
         view.window?.makeFirstResponder(nil)
         finish()
+        guard let suffix = exportSuffix() else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = url.deletingPathExtension().lastPathComponent + " - Searchable.pdf"
+        panel.nameFieldStringValue =
+            url.deletingPathExtension().lastPathComponent + suffix + " - Searchable.pdf"
         panel.message = "This copy flattens annotations and form fields. Recognized text may contain mistakes."
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         let original = url
@@ -353,6 +385,23 @@ final class Editor {
     func click(page: PDFPage, at point: CGPoint) -> Bool {
         guard let document = view.document else { return false }
         let index = document.index(for: page)
+        if inspector == .sign, var mark = pendingMark {
+            mark.page = index
+            mark.bounds.origin = CGPoint(x: point.x, y: point.y)
+            previewMark(mark)
+            return true
+        }
+        if inspector == .review {
+            let native = fields.first { $0.page == index && $0.bounds.contains(point) }
+            if let item = review?.items.first(where: {
+                ($0.overlay == nil && $0.id == native?.id) || ($0.page == index && $0.bounds.contains(point))
+            }) {
+                selectedReviewID = item.id
+                indicate(page: index, bounds: native?.bounds ?? item.bounds)
+                return true
+            }
+        }
+        guard inspector == nil else { return false }
         if preview != nil { return false }
         if showing, !placing, let scan = scans?.pages[index] {
             if addingField {
@@ -453,6 +502,7 @@ final class Editor {
             if let item { indicate(page: item.page, bounds: item.bounds) }
             text = item?.text ?? ""
         }
+        if case .field(let name) = selection, let proposed = proposal(name) { text = proposed }
         focus += 1
     }
 
@@ -512,6 +562,22 @@ final class Editor {
             next.overlays.removeAll { $0.id == id }
             if !input.isEmpty { next.overlays.append(item) }
         }
+        if let i = next.review?.items.firstIndex(where: { item in
+            switch target {
+            case .field(let name): return item.overlay == nil && item.id == name
+            case .text(let id): return item.overlay == id
+            }
+        }), let previous = baseline.review?.items[i],
+            input != previous.value(in: baseline) || (input.isEmpty && previous.state == .ready)
+        {
+            next.review?.items[i].manual = !input.isEmpty
+            next.review?.items[i].fromTemporary =
+                previous.fromTemporary && previous.value(in: baseline) == input
+            if input.isEmpty { next.review?.items[i].candidates = [] }
+            next.review?.items[i].confirmed = false
+            next.review?.items[i].skipped = false
+            next.review?.items[i].chosen = nil
+        }
         text = input
         if draft == nil {
             guard next != baseline else { return }
@@ -570,9 +636,21 @@ final class Editor {
         schedule()
     }
 
+    func proposal(_ id: String) -> String? {
+        guard reviewIsCurrent, let item = review?.items.first(where: { $0.id == id }), item.state == .ready
+        else { return nil }
+        return item.candidates.first?.value
+    }
+
     private func refresh() {
+        if pendingMark != nil { clearMarkPreview() }
         guard let pdf = view.document else { return }
-        let answers = draft?.answers ?? Answers()
+        var answers = draft?.answers ?? Answers()
+        if reviewIsCurrent, let ready = answers.review?.ready {
+            for item in ready where item.value(in: answers).isEmpty {
+                if let value = item.candidates.first?.value { item.put(value, in: &answers) }
+            }
+        }
         var changed = Set<Int>()
         for field in fields {
             guard let page = pdf.page(at: field.page),
@@ -581,11 +659,23 @@ final class Editor {
                 })
             else { continue }
             let value = answers.fields[field.id] ?? field.value
+            if review != nil || provisional.contains(field.id) {
+                let ready = proposal(field.id) != nil
+                if ready && !provisional.contains(field.id) {
+                    if let original = widget.fontColor { originalColors[field.id] = original }
+                }
+                widget.fontColor =
+                    ready
+                    ? NSColor(srgbRed: 0.13, green: 0.33, blue: 0.77, alpha: 1)
+                    : originalColors[field.id] ?? .black
+                changed.insert(field.page)
+            }
             if (widget.widgetStringValue ?? "") != value {
                 widget.widgetStringValue = value
                 changed.insert(field.page)
             }
         }
+        provisional = reviewIsCurrent ? Set(review?.ready.map(\.id) ?? []) : []
         for annotation in annotations.values {
             if let page = annotation.page {
                 changed.insert(pdf.index(for: page))
@@ -600,6 +690,20 @@ final class Editor {
             pdf.page(at: item.page)?.addAnnotation(annotation)
             changed.insert(item.page)
         }
+        for annotation in signedAnnotations {
+            if let page = annotation.page {
+                changed.insert(pdf.index(for: page))
+                page.removeAnnotation(annotation)
+            }
+        }
+        signedAnnotations = []
+        for mark in draft?.signatures ?? [] {
+            guard let page = pdf.page(at: mark.page) else { continue }
+            let ink = mark.annotations()
+            signedAnnotations.append(contentsOf: ink)
+            for annotation in ink { page.addAnnotation(annotation) }
+            changed.insert(mark.page)
+        }
         for index in changed { if let page = pdf.page(at: index) { view.annotationsChanged(on: page) } }
         if let scans { showGuides(scans.visible) }
         view.needsDisplay = true
@@ -613,7 +717,9 @@ final class Editor {
     }
 
     private func schedule() {
-        if !didSubmit, let draft, draft.answers == Answers(), draft.undo.isEmpty, draft.redo.isEmpty {
+        if !didSubmit, let draft, draft.signatures?.isEmpty != false, draft.answers == Answers(),
+            draft.undo.isEmpty, draft.redo.isEmpty
+        {
             timer?.cancel()
             timer = nil
             dirty = false
@@ -670,6 +776,7 @@ final class Editor {
             throw error
         }
         finish()
+        inspector = nil
         draft = nil
         didSubmit = false
         dirty = false
@@ -686,10 +793,12 @@ final class Editor {
         view.window?.makeFirstResponder(nil)
         finish()
         guard let draft, let source, !exporting else { return }
+        guard let suffix = exportSuffix() else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue =
-            url.deletingPathExtension().lastPathComponent + (kind == .flat ? " - Flat.pdf" : " - Editable.pdf")
+            url.deletingPathExtension().lastPathComponent + suffix
+            + (kind == .flat ? " - Flat.pdf" : " - Editable.pdf")
         panel.message = "Choose a new file. PDFern never replaces an existing PDF."
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         let job = ExportJob(source: source, draft: draft, kind: kind)
@@ -704,5 +813,339 @@ final class Editor {
                 NSWorkspace.shared.activateFileViewerSelecting([destination])
             } catch { message = error.localizedDescription }
         }
+    }
+}
+
+extension Editor {
+    var review: Review? { draft?.answers.review }
+    var reviewIsCurrent: Bool {
+        guard let review else { return false }
+        return vault.profile(review.profileID)?.revision == review.revision
+    }
+
+    func openInspector(_ panel: Inspector) {
+        do {
+            try begin()
+            if panel != .sign { try vault.load() }
+            finish()
+            leaveFieldTools()
+            showing = false
+            clearGuides()
+            inspector = panel
+            if panel == .review { refresh() }
+        } catch { message = error.localizedDescription }
+    }
+
+    func profileDidChange() {
+        if review != nil && !reviewIsCurrent { refresh() }
+    }
+
+    private func commit(_ next: Answers) {
+        guard let source, let stamp else { return }
+        var current = draft ?? Draft(stamp: stamp, source: source)
+        guard next != current.answers else { return }
+        current.undo = Array((current.undo + [current.answers]).suffix(100))
+        current.redo.removeAll()
+        current.answers = next
+        draft = current
+        refresh()
+        schedule()
+    }
+
+    func propose(profile: Profile, referenceIDs: Set<UUID>, session: [ReferenceFile] = [], note: String = "")
+        throws
+    {
+        try begin()
+        guard vault.profile(profile.id)?.revision == profile.revision else { throw CopyError.staleProfile }
+        finish()
+        var next = draft?.answers ?? Answers()
+        let previous = next.review
+        // Accepted automatic values are specific to the selected person. Manual work always wins.
+        if let previous {
+            for item in previous.items where item.confirmed && !item.manual && !item.skipped {
+                item.put("", in: &next)
+            }
+        }
+        let facts = LocalFacts.collect(
+            profile, references: profile.references.filter { referenceIDs.contains($0.id) }, session: session,
+            note: note)
+        var items: [ReviewItem] = []
+        var seen = Set<String>()
+        for field in fields where seen.insert(field.id).inserted {
+            let group = fields.filter { $0.id == field.id }
+            guard group.allSatisfy({ $0.value.isEmpty }) else { continue }
+            let attribute = Attribute(label: field.id)
+            guard attribute != nil || !Self.excluded(field.id) else { continue }
+            let item = ReviewItem(
+                id: field.id, label: attribute?.rawValue ?? field.id, attribute: attribute,
+                page: field.page, bounds: field.bounds, overlay: nil,
+                required: group.contains(where: \.required))
+            items.append(item)
+        }
+        if let scans {
+            for index in scans.pages.keys.sorted() {
+                guard let scan = scans.pages[index] else { continue }
+                let layout = next.layouts?[index] ?? scan.fields
+                if layout.isEmpty { continue }
+                var layouts = next.layouts ?? [:]
+                layouts[index] = layout
+                next.layouts = layouts
+                for (offset, blank) in layout.enumerated() {
+                    let bounds = scan.pageRect(blank.unit)
+                    if next.overlays.contains(where: {
+                        $0.id != blank.id && $0.page == index && $0.bounds.intersects(bounds)
+                    }) {
+                        continue
+                    }
+                    let attribute: Attribute? =
+                        blank.role == .date ? nil : Attribute(label: blank.role.rawValue)
+                    items.append(
+                        ReviewItem(
+                            id: "scan-" + blank.id.uuidString,
+                            label: attribute?.rawValue ?? "Page \(index+1) · field \(offset+1)",
+                            attribute: attribute, page: index, bounds: bounds, overlay: blank.id,
+                            required: false))
+                }
+            }
+        }
+        guard !items.isEmpty else { throw CopyError.noFields }
+        let counts = Dictionary(grouping: items.compactMap(\.attribute), by: { $0 })
+        for i in items.indices {
+            let item = items[i]
+            if let key = item.attribute {
+                let repeated = (counts[key]?.count ?? 0) > 1
+                items[i].candidates = (facts[key] ?? []).map { fact in
+                    Evidence(
+                        value: fact.value, source: fact.source, excerpt: fact.excerpt,
+                        uncertain: fact.uncertain || repeated || item.overlay != nil || !fits(fact.value, item),
+                        temporary: fact.temporary)
+                }
+            }
+            let old = previous?.items.first { $0.id == item.id }
+            if !item.value(in: next).isEmpty {
+                items[i].manual = true
+                items[i].confirmed = old?.manual == true ? old?.confirmed == true : true
+                items[i].fromTemporary = old?.fromTemporary == true
+            } else if old?.skipped == true {
+                items[i].skipped = true
+            }
+        }
+        next.review = Review(
+            profileID: profile.id, revision: profile.revision, name: profile.name, items: items)
+        commit(next)
+        inspector = .review
+        selectedReviewID = review?.exceptions.first?.id
+        if let item = review?.exceptions.first { locate(item) }
+    }
+
+    private static func excluded(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["sign", "initial", "declaration", "certif", "consent", "agree", "optin", "password"].contains {
+            lower.contains($0)
+        }
+    }
+
+    private func fits(_ value: String, _ item: ReviewItem) -> Bool {
+        if item.overlay != nil {
+            return Form.fits(value, in: item.bounds, font: NSFont(name: "Helvetica", size: 12))
+        }
+        return fields.filter { $0.id == item.id }.allSatisfy {
+            ($0.limit <= 0 || value.utf16.count <= $0.limit) && Form.fits(value, in: $0.bounds, font: $0.font)
+        }
+    }
+
+    func locate(_ item: ReviewItem) {
+        selectedReviewID = item.id
+        guard let page = view.document?.page(at: item.page) else { return }
+        indicate(page: item.page, bounds: item.bounds)
+        view.go(to: item.bounds, on: page)
+    }
+
+    func acceptReady() throws {
+        guard var next = draft?.answers, var review = next.review, reviewIsCurrent else {
+            throw CopyError.staleProfile
+        }
+        for i in review.items.indices where review.items[i].state == .ready {
+            let item = review.items[i]
+            guard let fact = item.candidates.first, fits(fact.value, item), item.value(in: next).isEmpty else {
+                continue
+            }
+            item.put(fact.value, in: &next)
+            review.items[i].chosen = fact.id
+            review.items[i].fromTemporary = fact.temporary
+            review.items[i].confirmed = true
+        }
+        next.review = review
+        commit(next)
+    }
+
+    enum Resolution {
+        case source(UUID)
+        case manual(String)
+        case skip
+    }
+    func resolve(_ id: String, _ choice: Resolution) throws {
+        guard var next = draft?.answers, var review = next.review,
+            let i = review.items.firstIndex(where: { $0.id == id })
+        else { throw CopyError.incompatible }
+        var item = review.items[i]
+        let temporaryValue = item.fromTemporary ? item.value(in: next) : nil
+        let value: String
+        item.chosen = nil
+        item.skipped = false
+        item.manual = false
+        item.fromTemporary = false
+        switch choice {
+        case .source(let factID):
+            guard reviewIsCurrent, let fact = item.candidates.first(where: { $0.id == factID }) else {
+                throw CopyError.staleProfile
+            }
+            value = fact.value
+            item.chosen = factID
+            item.fromTemporary = fact.temporary
+        case .manual(let input):
+            value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { throw CopyError.incompatible }
+            item.manual = true
+            item.fromTemporary =
+                temporaryValue == value || item.candidates.contains { $0.value == value && $0.temporary }
+        case .skip:
+            value = ""
+            item.skipped = true
+        }
+        guard value.isEmpty || fits(value, item) else { throw CopyError.overflow }
+        item.put(value, in: &next)
+        item.confirmed = !item.skipped
+        review.items[i] = item
+        next.review = review
+        commit(next)
+        clearIndicator()
+        selectedReviewID = nil
+    }
+
+    var requiredBlanks: Int {
+        let values = draft?.answers.fields ?? [:]
+        return Set(fields.filter { $0.required && (values[$0.id] ?? $0.value).isEmpty }.map(\.id)).count
+    }
+
+    private func exportSuffix() -> String? {
+        if pendingMark != nil {
+            message = "Apply or cancel the signature preview before exporting."
+            return nil
+        }
+        let pending = review?.pending.count ?? 0
+        guard pending > 0 || requiredBlanks > 0 || draft?.signatureRemoved == true else { return "" }
+        let alert = NSAlert()
+        alert.messageText = "Export an unfinished draft?"
+        alert.informativeText =
+            "\(pending) answers are unresolved. \(requiredBlanks) required fields are blank. Suggestions are excluded."
+            + (draft?.signatureRemoved == true
+                ? " The signature needs new approval and won’t be included." : "")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Export Draft")
+        return alert.runModal() == .alertSecondButtonReturn ? " - DRAFT" : nil
+    }
+
+    var learningItems: [ReviewItem] {
+        guard let review, let answers = draft?.answers, review.pending.isEmpty, reviewIsCurrent else {
+            return []
+        }
+        return review.items.filter { item in
+            guard item.confirmed, !item.fromTemporary, item.attribute != nil, item.manual || item.chosen != nil
+            else { return false }
+            let value = item.value(in: answers)
+            return !value.isEmpty
+                && !item.candidates.contains {
+                    $0.value == value && ($0.temporary || $0.source.hasPrefix("Profile notes"))
+                }
+        }
+    }
+
+    func learn(_ ids: Set<String>) throws {
+        guard let review, let answers = draft?.answers, var profile = vault.profile(review.profileID),
+            reviewIsCurrent
+        else { throw CopyError.staleProfile }
+        let chosen = learningItems.filter { ids.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        for item in chosen {
+            profile.notes += "\n\(item.label): \(item.value(in:answers))"
+        }
+        try vault.save(profile)
+        inspector = .review
+    }
+
+    func previewMark(_ mark: VisualSignature) {
+        guard let pdf = view.document else { return }
+        var mark = mark
+        guard let page = pdf.page(at: mark.page) else { return }
+        let box = page.bounds(for: .cropBox)
+        let width = min(mark.bounds.width, box.width - (mark.date == nil ? 0 : 102), box.height * 4)
+        guard width >= 48 else {
+            message = CopyError.invalidMark.localizedDescription
+            return
+        }
+        mark.bounds.size = CGSize(width: width, height: width / 4)
+        mark.bounds.origin.x = max(
+            box.minX, min(mark.bounds.minX, box.maxX - mark.bounds.width - (mark.date == nil ? 0 : 102)))
+        mark.bounds.origin.y = max(
+            box.minY, min(mark.bounds.minY, box.maxY - max(mark.bounds.height, mark.date == nil ? 0 : 20)))
+        do { try mark.validate(in: pdf) } catch {
+            message = error.localizedDescription
+            return
+        }
+        clearMarkPreview()
+        pendingMark = mark
+        markPreview = mark.annotations()
+        for annotation in markPreview {
+            annotation.shouldPrint = false
+            page.addAnnotation(annotation)
+        }
+        indicate(page: mark.page, bounds: mark.bounds)
+        view.annotationsChanged(on: page)
+    }
+
+    func clearMarkPreview() {
+        pendingMark = nil
+        for annotation in markPreview {
+            if let page = annotation.page {
+                page.removeAnnotation(annotation)
+                view.annotationsChanged(on: page)
+            }
+        }
+        markPreview = []
+        clearIndicator()
+    }
+
+    func approveMark() throws {
+        try begin()
+        guard let mark = pendingMark, let pdf = view.document, let source, let stamp else {
+            throw CopyError.invalidMark
+        }
+        try mark.validate(in: pdf)
+        guard review?.pending.isEmpty != false, requiredBlanks == 0, !overflow else {
+            throw CopyError.incomplete
+        }
+        var current = draft ?? Draft(stamp: stamp, source: source)
+        guard
+            !(current.signatures ?? []).contains(where: {
+                let previous = $0.date == nil ? $0.bounds : $0.bounds.union($0.dateBounds)
+                let placement = mark.date == nil ? mark.bounds : mark.bounds.union(mark.dateBounds)
+                return $0.page == mark.page && previous.intersects(placement)
+            })
+        else { throw CopyError.invalidMark }
+        clearMarkPreview()
+        current.signatures = (current.signatures ?? []) + [mark]
+        current.signatureRemoved = false
+        draft = current
+        refresh()
+        schedule()
+    }
+
+    func removeMark(_ mark: VisualSignature) {
+        clearMarkPreview()
+        draft?.signatures?.removeAll { $0.id == mark.id }
+        draft?.signatureRemoved = false
+        refresh()
+        schedule()
     }
 }

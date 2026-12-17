@@ -35,3 +35,9 @@ Gemini 4 Neon reviewed OCR, search, searchable export and template reuse. The re
 The worker now cancels active Vision requests, reuses completed language results and masks native text with padding in page coordinates. The searchable writer avoids duplicating recognized lines under edited answers and checks text survival in the final file. Annotated documents still require compatible permissions and form features. A rotated crop initially showed a difference in the original heading after the page was normalized. Preserving media, crop and rotation fixed that difference on the sample.
 
 The Mac test suite passed 26 tests. The independent probe verified bilingual extraction and matching Poppler renders at 96 dpi on three samples. Automated checks exercised the field drag logic and template workflow. Physical dragging, Save panel use and an installed-app walkthrough remain manual verification gaps.
+
+## Milestone 4 profile and signature review
+
+Gemini 4 Neon identified sign-only draft loss, the possibility of offering a temporary fact for profile learning after relaunch, stale suggestions across windows, and signing preview and date edge cases. The editor now retains signature-only drafts, tracks temporary provenance after stripping excerpts, rebuilds candidates when sources change, and separates the saved-signature picker from the destination for new reusable marks.
+
+Native tests cover the eight-field review example, a real PDF reference, scan-based review, temporary facts across relaunch, profile revisions and isolation, signature-only recovery, multiple placements, image and drawn ink, invalidation, and a hosted reader inspector. The independent probes check four signed editable and flat outputs and three searchable outputs. A complete installed-app walkthrough with the actual file pickers, Keychain prompts and physical trackpad drawing remains unverified.

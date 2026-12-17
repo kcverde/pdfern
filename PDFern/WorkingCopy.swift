@@ -2,10 +2,17 @@ import CryptoKit
 import Foundation
 
 enum CopyError: LocalizedError {
-    case changed, protected, unavailable, incompatible, invalidOutput, destination, overflow
+    case changed, protected, unavailable, incompatible, invalidOutput, destination, overflow, staleProfile,
+        invalidMark, noFields, incomplete
 
     var errorDescription: String? {
         switch self {
+        case .incomplete: "Resolve pending answers, required fields and overflow before signing."
+        case .staleProfile: "The profile changed. Choose it again to refresh the suggestions."
+        case .invalidMark:
+            "Check the signer, ink and placement. Keep the entire signature and date on the page."
+        case .noFields:
+            "No empty supported fields found. Wait for recognition or add a field in Recognized Text and Fields."
         case .changed: "The original changed. Reopen it to choose which version to use."
         case .protected: "This PDF has protection, signatures or form features that PDFern can’t safely edit."
         case .unavailable: "The working copy couldn’t be read. Check Keychain access and reopen the document."
@@ -28,6 +35,7 @@ struct Answers: Codable, Equatable {
     var fields: [String: String] = [:]
     var overlays: [OverlayText] = []
     var layouts: [Int: [BlankField]]?
+    var review: Review?
 }
 
 struct SourceStamp: Codable, Equatable {
@@ -54,9 +62,19 @@ struct Draft: Codable {
     let id: UUID
     let stamp: SourceStamp
     let digest: Data
-    var answers = Answers()
+    var answers = Answers() {
+        didSet {
+            if signatures?.isEmpty == false && answers != oldValue {
+                signatures = nil
+                signatureRemoved = true
+            }
+        }
+    }
     var undo: [Answers] = []
     var redo: [Answers] = []
+    // Approval is deliberately outside undo history. Undo must never sign a document.
+    var signatures: [VisualSignature]?
+    var signatureRemoved: Bool?
     var page = 1
     var scale: CGFloat?
 

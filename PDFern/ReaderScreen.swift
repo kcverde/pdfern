@@ -16,7 +16,7 @@ struct ReaderScreen: View {
             }
             Divider()
             HStack(spacing: 0) {
-                if let panel = reader.panel {
+                if let panel = reader.panel, reader.editor?.inspector == nil {
                     if panel == .pages {
                         Thumbnails(view: reader.view).frame(width: 174)
                     } else if panel == .scan, let scans = reader.scans {
@@ -29,6 +29,18 @@ struct ReaderScreen: View {
                 PageCanvas(view: reader.view)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(-1)
+                if let editor = reader.editor, editor.inspector != nil {
+                    Divider()
+                    AssistantPanel(editor: editor).frame(width: 310)
+                }
+            }
+        }
+        .onChange(of: reader.editor?.vault.profiles) { reader.editor?.profileDidChange() }
+        .onChange(of: reader.panel) { if reader.panel != nil { reader.editor?.inspector = nil } }
+        .onChange(of: reader.editor?.inspector) {
+            if reader.editor?.inspector != nil {
+                if reader.panel == .search { reader.query = "" }
+                reader.panel = nil
             }
         }
         .onChange(of: reader.pageNumber, initial: true) { number = String(reader.pageNumber) }
@@ -49,7 +61,7 @@ struct ReaderScreen: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 5) {
             tool("Recent Documents", "clock", action: recents)
             tool("Open PDF (⌘O)", "folder", action: choose)
             Divider().frame(height: 18)
