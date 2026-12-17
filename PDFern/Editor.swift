@@ -13,6 +13,22 @@ final class Editor {
         let font: NSFont?
         let required: Bool
         let hint: String?
+        let printed: String
+        let besideSignature: Bool
+
+        var format: String? {
+            FormDate.mask(printed) ?? FormDate.mask(hint ?? "") ?? FormDate.mask(id)
+        }
+
+        var requestsToday: Bool {
+            let labels = [printed, hint ?? "", id]
+            guard !labels.contains(where: FormDate.unrelated),
+                ![id, hint ?? ""].contains(where: {
+                    Attribute(label: $0) != nil || (Editor.excluded($0) && !FormDate.isToday($0))
+                })
+            else { return false }
+            return labels.contains { FormDate.isToday($0, besideSignature: besideSignature) }
+        }
     }
     enum Target: Hashable {
         case field(String)
@@ -93,11 +109,26 @@ final class Editor {
         try Form.supported(clean)
         fields = Form.widgets(clean).compactMap { widget in
             guard let page = widget.page, let name = widget.fieldName else { return nil }
+            let top = CGRect(
+                x: widget.bounds.minX - 2, y: widget.bounds.maxY, width: widget.bounds.width + 4, height: 20)
+            let printed = page.selection(for: top)?.string ?? ""
+            let hint = widget.value(forAnnotationKey: .widgetTextLabelUI) as? String
+            var besideSignature = false
+            if [name, hint ?? "", printed].contains(where: { FormDate.isToday($0, besideSignature: true) }) {
+                let left = CGRect(
+                    x: page.bounds(for: .cropBox).minX, y: widget.bounds.minY - 20,
+                    width: max(0, widget.bounds.minX - page.bounds(for: .cropBox).minX),
+                    height: widget.bounds.height + 40)
+                let nearby = page.selection(for: left)?.string ?? ""
+                besideSignature =
+                    nearby.localizedCaseInsensitiveContains("signature")
+                    || nearby.localizedCaseInsensitiveContains("firma")
+            }
             return Field(
                 id: name, page: clean.index(for: page), bounds: widget.bounds,
                 value: widget.widgetStringValue ?? "", limit: widget.maximumLength, font: widget.font,
                 required: ((widget.value(forAnnotationKey: .widgetFieldFlags) as? NSNumber)?.intValue ?? 0) & 2
-                    != 0, hint: widget.value(forAnnotationKey: .widgetTextLabelUI) as? String)
+                    != 0, hint: hint, printed: printed, besideSignature: besideSignature)
         }
         source = data
     }
@@ -931,21 +962,20 @@ extension Editor {
         var seen = Set<String>()
         for field in fields where seen.insert(field.id).inserted {
             let group = fields.filter { $0.id == field.id }
-            guard group.allSatisfy({ $0.value.isEmpty }) else { continue }
+            guard group.allSatisfy({ $0.value.isEmpty && !$0.requestsToday }) else { continue }
             let hint = field.hint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !Self.excluded(field.id), !group.contains(where: { Self.excluded($0.hint ?? "") }) else {
                 continue
             }
-            let attribute = Attribute(label: field.id) ?? Attribute(label: hint)
+            let attribute =
+                Attribute(label: field.id) ?? Attribute(label: hint)
+                ?? (FormDate.isBirth(field.printed) ? .birth : nil)
             var item = ReviewItem(
                 id: field.id, label: attribute?.rawValue ?? (hint.isEmpty ? field.id : hint),
                 attribute: attribute,
                 page: field.page, bounds: field.bounds, overlay: nil,
                 required: group.contains(where: \.required))
-            item.dateFormat = ["MM/DD/YYYY", "DD/MM/YYYY", "YYYY-MM-DD"].first {
-                let format = $0.filter(\.isLetter)
-                return [hint, field.id].contains { $0.uppercased().filter(\.isLetter).contains(format) }
-            }
+            item.dateFormat = field.format
             items.append(item)
         }
         if let scans {
@@ -963,14 +993,16 @@ extension Editor {
                     }) {
                         continue
                     }
+                    let label = scan.label(above: blank) ?? ""
+                    if blank.role == .date && scan.requestsToday(blank) { continue }
                     let attribute: Attribute? =
                         blank.role == .date ? nil : Attribute(label: blank.role.rawValue)
-                    items.append(
-                        ReviewItem(
-                            id: "scan-" + blank.id.uuidString,
-                            label: attribute?.rawValue ?? "Page \(index+1) · field \(offset+1)",
-                            attribute: attribute, page: index, bounds: bounds, overlay: blank.id,
-                            required: false))
+                    var item = ReviewItem(
+                        id: "scan-" + blank.id.uuidString,
+                        label: attribute?.rawValue ?? "Page \(index+1) · field \(offset+1)",
+                        attribute: attribute, page: index, bounds: bounds, overlay: blank.id, required: false)
+                    item.dateFormat = FormDate.mask(label)
+                    items.append(item)
                 }
             }
         }
@@ -983,13 +1015,18 @@ extension Editor {
                 let partialPostal = key == .region && facts[key] == nil
                 let candidates = facts[partialPostal ? .postal : key] ?? []
                 items[i].reviewOnly = repeated || partialPostal || candidates.contains { $0.contextual == true }
-                items[i].candidates = candidates.map { fact in
-                    let value = item.formatted(fact.value)
-                    return Evidence(
-                        value: value, source: fact.source, excerpt: fact.excerpt,
-                        uncertain: fact.uncertain || partialPostal || repeated || item.overlay != nil
-                            || !fits(value, item),
-                        temporary: fact.temporary)
+                items[i].candidates = candidates.flatMap { fact -> [Evidence] in
+                    var values = [fact.value]
+                    if item.attribute == .birth, let mask = item.dateFormat {
+                        values = FormDate.conversions(fact.value, mask: mask)
+                    }
+                    return values.map { value in
+                        Evidence(
+                            value: value, source: fact.source, excerpt: fact.excerpt,
+                            uncertain: fact.uncertain || values.count > 1 || partialPostal || repeated
+                                || item.overlay != nil || !fits(value, item),
+                            temporary: fact.temporary)
+                    }
                 }
             }
             let old = previous?.items.first { $0.id == item.id }
@@ -1121,7 +1158,7 @@ extension Editor {
             item.chosen = factID
             item.fromTemporary = fact.temporary
         case .manual(let input):
-            value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            value = item.formatted(input.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !value.isEmpty else { throw CopyError.incompatible }
             item.manual = true
             item.fromTemporary =
@@ -1432,5 +1469,113 @@ extension Editor {
             return data
         }
         return try ExportJob(source: data, draft: draft, kind: .editable).render()
+    }
+}
+
+extension Editor {
+    struct TodayTarget: Identifiable {
+        let id: String
+        let page: Int
+        let bounds: CGRect
+        let overlay: UUID?
+        let format: String?
+    }
+
+    func pageDateFormat(_ index: Int) -> String? {
+        var formats = Set(fields.filter { $0.page == index }.compactMap(\.format))
+        if let page = scans?.pages[index] {
+            for field in page.fields {
+                if let label = page.label(above: field), let mask = FormDate.mask(label) {
+                    formats.insert(mask)
+                }
+            }
+        }
+        return formats.count == 1 ? formats.first : nil
+    }
+
+    func hasDateSpace(on index: Int) -> Bool {
+        if fields.contains(where: { $0.page == index && $0.requestsToday }) { return true }
+        guard let scan = scans?.pages[index] else { return false }
+        return !scan.dateSlots.isEmpty || blanks(index).contains { $0.role == .date && scan.requestsToday($0) }
+    }
+
+    var todayTargets: [TodayTarget] {
+        let answers = draft?.answers ?? Answers()
+        var targets: [TodayTarget] = []
+        func empty(_ index: Int, _ rect: CGRect) -> Bool {
+            !answers.overlays.contains { $0.page == index && $0.bounds.intersects(rect) }
+                && !(answers.marks ?? []).contains { $0.page == index && $0.bounds.intersects(rect) }
+                && !(draft?.signatures ?? []).contains {
+                    $0.page == index && ($0.date != nil || $0.bounds.intersects(rect))
+                }
+                && !targets.contains { $0.page == index && $0.bounds.intersects(rect) }
+        }
+        for field in fields where field.requestsToday && (answers.fields[field.id] ?? "").isEmpty {
+            let group = fields.filter { $0.id == field.id }
+            guard
+                group.allSatisfy({
+                    $0.value.isEmpty && $0.requestsToday && $0.format == field.format
+                        && empty($0.page, $0.bounds)
+                }),
+                !targets.contains(where: { $0.id == field.id }), empty(field.page, field.bounds)
+            else { continue }
+            targets.append(
+                TodayTarget(
+                    id: field.id, page: field.page, bounds: field.bounds, overlay: nil,
+                    format: field.format ?? pageDateFormat(field.page)))
+        }
+        if let scans {
+            for index in scans.pages.keys.sorted() {
+                guard let scan = scans.pages[index], scan.rotation == 0 else { continue }
+                for blank in blanks(index) where blank.role == .date {
+                    let label = scan.label(above: blank) ?? ""
+                    let rect = scan.pageRect(blank.unit)
+                    guard scan.requestsToday(blank), empty(index, rect) else { continue }
+                    targets.append(
+                        TodayTarget(
+                            id: "scan-" + blank.id.uuidString, page: index, bounds: rect, overlay: blank.id,
+                            format: FormDate.mask(label) ?? pageDateFormat(index)))
+                }
+                for slot in scan.dateSlots where empty(index, slot.bounds) {
+                    targets.append(
+                        TodayTarget(
+                            id: "line-" + slot.id.uuidString, page: index, bounds: slot.bounds,
+                            overlay: slot.id, format: slot.format ?? pageDateFormat(index)))
+                }
+            }
+        }
+        return targets.sorted { $0.page < $1.page }
+    }
+
+    func useToday(_ target: TodayTarget, now: Date = Date()) throws {
+        try begin()
+        finish()
+        guard pendingMark == nil, let current = todayTargets.first(where: { $0.id == target.id }),
+            current.bounds == target.bounds, current.page == target.page
+        else { throw CopyError.changed }
+        var next = draft?.answers ?? Answers()
+        let value = FormDate.today(now, mask: current.format)
+        if let id = current.overlay {
+            guard Form.fits(value, in: current.bounds, font: NSFont(name: "Helvetica", size: 12)) else {
+                throw CopyError.overflow
+            }
+            next.overlays.append(OverlayText(id: id, page: current.page, bounds: current.bounds, text: value))
+        } else {
+            guard
+                fields.filter({ $0.id == current.id }).allSatisfy({
+                    ($0.limit <= 0 || value.utf16.count <= $0.limit)
+                        && Form.fits(value, in: $0.bounds, font: $0.font)
+                })
+            else { throw CopyError.overflow }
+            next.fields[current.id] = value
+        }
+        if let i = next.review?.items.firstIndex(where: { $0.id == current.id }) {
+            next.review?.items[i].manual = true
+            next.review?.items[i].confirmed = true
+            next.review?.items[i].chosen = nil
+            next.review?.items[i].skipped = false
+        }
+        commit(next)
+        if let page = view.document?.page(at: current.page) { view.go(to: current.bounds, on: page) }
     }
 }

@@ -7,7 +7,7 @@ run="$(mktemp -d "$PWD/.build/tools.XXXXXX")"
 echo "$run"
 xcrun clang++ -fobjc-arc -std=c++20 -I "$lib/qpdf-12.4.3/include" -c Native/PDFTools.mm -o "$run/bridge.o"
 swiftc -module-cache-path .build/modules -import-objc-header Native/PDFTools.h \
-  PDFern/{WorkingCopy,Markup,RecentStore,Profiles,Autofill,Signature,Export,PDFKitOutput,BlankField,Recognition,PageBook}.swift \
+  PDFern/{WorkingCopy,Markup,RecentStore,Profiles,Autofill,FormDate,Signature,Export,PDFKitOutput,BlankField,Recognition,PageBook}.swift \
   Experiments/ToolsProbe.swift "$run/bridge.o" "$lib/libqpdf.a" "$lib/libjpeg.a" -lc++ -lz -o "$run/probe"
 "$run/probe" "$run"
 cd "$run"

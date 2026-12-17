@@ -52,6 +52,10 @@ struct EditBar: View {
                 Button("Redo", systemImage: "arrow.uturn.forward") { editor.undo(redo: true) }
                     .disabled(!editor.canRedo).labelStyle(.iconOnly).help("Redo edit")
                 if !editor.showing { Spacer() }
+                if editor.review != nil {
+                    Button("Review", systemImage: "checklist") { editor.openInspector(.review) }
+                        .help("Review saved answers")
+                }
                 if editor.saveFailed {
                     Button("Retry Save") { editor.flush() }
                 }
@@ -92,9 +96,8 @@ struct EditTools: View {
             editor.toggle()
         }
         .help("Fill a text field or place text on a page")
-        Button(editor.review == nil ? "Autofill" : "Review", systemImage: "person.text.rectangle") {
-            editor.openInspector(editor.review == nil ? .setup : .review)
-        }
+        Button("Autofill") { editor.openInspector(.setup) }
+            .fixedSize().help("Suggest answers from a profile")
         Button("Sign", systemImage: "signature") { editor.openInspector(.sign) }
             .labelStyle(.iconOnly).help("Sign document")
         Menu {

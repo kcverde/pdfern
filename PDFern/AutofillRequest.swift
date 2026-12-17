@@ -80,6 +80,10 @@ struct AutofillRequest: Identifiable {
                 return false
             }
             if item.attribute != nil { return true }
+            let dateLabel = FormDate.labelKey(item.label)
+            if dateLabel.contains("date") || dateLabel.contains("fecha") || FormDate.mask(item.label) != nil {
+                return false
+            }
             let key = item.label.lowercased().filter(\.isLetter)
             return item.overlay == nil
                 && !["", "text", "textfield", "field", "textbox", "input", "untitled"].contains(key)
@@ -171,8 +175,13 @@ struct AutofillRequest: Identifiable {
                 !items[i].confirmed, !items[i].skipped, !items[i].manual
             else { continue }
             let exact = raw
+            guard items[i].allows(exact) else { continue }
             let value = items[i].formatted(exact)
-            guard items[i].allows(value) else { continue }
+            if items[i].attribute == .birth, let mask = items[i].dateFormat,
+                FormDate.conversions(exact, mask: mask).count != 1
+            {
+                continue
+            }
             if LocalFacts.needsContext(source.text) { items[i].reviewOnly = true }
             if let same = items[i].candidates.firstIndex(where: {
                 $0.value.caseInsensitiveCompare(value) == .orderedSame
@@ -202,33 +211,9 @@ struct AutofillRequest: Identifiable {
 
 extension ReviewItem {
     func formatted(_ raw: String) -> String {
-        guard attribute == .birth, let dateFormat, raw.contains(where: \.isLetter) else { return raw }
-        let normalized = raw.lowercased().replacingOccurrences(of: ",", with: "")
-            .replacingOccurrences(of: " de ", with: " ").replacingOccurrences(of: ".", with: "")
-        let parts = normalized.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard parts.count == 3, parts[2].count == 4, let year = Int(parts[2]) else { return raw }
-        let monthIndex = Int(parts[0]) == nil ? 0 : 1
-        guard let day = Int(parts[1 - monthIndex]) else { return raw }
-        for locale in ["en_US_POSIX", "es_ES"] {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.locale = Locale(identifier: locale)
-            guard
-                let index = (calendar.monthSymbols + calendar.shortMonthSymbols).firstIndex(where: {
-                    $0.lowercased().replacingOccurrences(of: ".", with: "") == parts[monthIndex]
-                })
-            else { continue }
-            let month = index % 12 + 1
-            guard DateComponents(calendar: calendar, year: year, month: month, day: day).isValidDate else {
-                return raw
-            }
-            switch dateFormat {
-            case "MM/DD/YYYY": return String(format: "%02d/%02d/%04d", month, day, year)
-            case "DD/MM/YYYY": return String(format: "%02d/%02d/%04d", day, month, year)
-            case "YYYY-MM-DD": return String(format: "%04d-%02d-%02d", year, month, day)
-            default: return raw
-            }
-        }
-        return raw
+        guard attribute == .birth, let dateFormat else { return raw }
+        let values = FormDate.conversions(raw, mask: dateFormat)
+        return values.count == 1 ? values[0] : raw
     }
 
     func allows(_ value: String) -> Bool {

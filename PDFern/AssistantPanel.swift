@@ -86,6 +86,7 @@ private struct ProfileChooser: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                TodayActions(editor: editor).disabled(processing || busy)
                 Text("Choose a profile. Review the sources before accepting answers.")
                     .font(.callout)
                 Picker("Profile", selection: $selected) {
@@ -263,6 +264,7 @@ private struct ReviewPanel: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
+                            TodayActions(editor: editor)
                             ForEach(
                                 review.exceptions + review.ready
                                     + review.items.filter { $0.confirmed || $0.skipped }
@@ -325,9 +327,23 @@ private struct AnswerRow: View {
             }
             if editor.selectedReviewID == item.id {
                 Text("Page \(item.page+1)" + (item.required ? " · Required" : "")).font(.caption)
+                if let format = item.dateFormat { Text("Requested format · \(format)").font(.caption) }
                 if item.state == .conflict {
-                    Text(item.manual ? "Confirm your edit." : "Check the sources and field before choosing.")
+                    if item.attribute == .birth,
+                        item.candidates.contains(where: { first in
+                            item.candidates.contains {
+                                $0.source == first.source && $0.excerpt == first.excerpt
+                                    && $0.value != first.value
+                            }
+                        })
+                    {
+                        Text("The day and month could be reversed. Choose the correct date.").font(.callout)
+                    } else {
+                        Text(
+                            item.manual ? "Confirm your edit." : "Check the sources and field before choosing."
+                        )
                         .font(.callout)
+                    }
                 }
                 ForEach(item.candidates) { fact in
                     VStack(alignment: .leading, spacing: 4) {
@@ -412,5 +428,25 @@ private struct ProfileUpdates: View {
             }.buttonStyle(.borderedProminent).disabled(approved.isEmpty)
             Button("Skip") { editor.inspector = .review }
         }.padding(16)
+    }
+}
+
+struct TodayActions: View {
+    let editor: Editor
+    var body: some View {
+        ForEach(editor.todayTargets) { target in
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Date · Page \(target.page+1)").font(.caption).foregroundStyle(.secondary)
+                Button(
+                    "Use today’s date · \(FormDate.today(Date(),mask:target.format))", systemImage: "calendar"
+                ) {
+                    do { try editor.useToday(target) } catch { editor.message = error.localizedDescription }
+                }
+                if editor.draft?.signatures?.isEmpty == false {
+                    Text("Changing the document removes prior signature approval.").font(.caption)
+                }
+                Divider()
+            }
+        }
     }
 }

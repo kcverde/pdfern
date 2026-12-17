@@ -16,7 +16,7 @@ Use full Xcode with the macOS 26 SDK or newer. The deployment target is macOS 14
 ./Scripts/prepare-pdf-tools.sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
-open release/PDFern-0.5.1.dmg
+open release/PDFern-0.5.2.dmg
 ```
 
 Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
@@ -42,7 +42,9 @@ For OpenAI, Gemini or Anthropic, explicitly enable cloud requests, enter a suppo
 
 ### Try Autofill
 
-If a document already has a review, choose **Review → Run Autofill Again…**. Select the profile and check **Match with**. Apple Intelligence is the default when available. Choose **Basic matching** for offline rules alone. A saved review is never silently recomputed after an update.
+Choose **Autofill** in the toolbar or press **⌘7**. The separate **Review** button reopens existing suggestions. Select the profile and check **Match with**. Apple Intelligence is the default when available. Choose **Basic matching** for offline rules alone. A saved review is never silently recomputed after an update.
+
+PDFern reads date formats from the printed form, field hints and scanned labels. For a date that could mean either day/month or month/day, select the correct interpretation in Review. **Use today’s date** appears for recognized blank application or signing dates, including the line beside the signature on the Northbank samples. It uses the Mac’s current date only when clicked and never applies a signature.
 
 For a quick test, paste “Maya Chen born April 18 1991” and “I live on Garden Lane 8, 456, 12345 Sampleton” on separate lines in a fictional profile. On the Northbank form, check the date format, apartment and city. A postal code alone cannot establish a US state. Review the partial value before using it. Missing contact and plate details should remain blank.
 

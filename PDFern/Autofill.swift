@@ -16,6 +16,10 @@ enum Attribute: String, Codable, CaseIterable {
     case state = "State or province"
 
     init?(label: String) {
+        if FormDate.isBirth(label) {
+            self = .birth
+            return
+        }
         guard !label.contains(where: \.isNumber) else { return nil }
         let key = label.folding(
             options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US")

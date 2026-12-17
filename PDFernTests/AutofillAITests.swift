@@ -240,4 +240,40 @@ final class AutofillAITests: XCTestCase {
         try editor.acceptReady()
         XCTAssertNil(editor.draft?.answers.fields["street"])
     }
+
+    func testScannedFormUsesPrintedDateMask() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Northbank-Scan", withExtension: "pdf"))
+        let vault = makeVaultForScan()
+        let profile = try vault.save(Profile(name: "Applicant", notes: natural), creating: true)
+        let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+        defer { reader.close() }
+        let store = DraftStore(url: url, root: root.appendingPathComponent("scans")) { [key] _ in key }
+        let editor = try Editor(url: url, view: reader.view, store: store, profileVault: vault)
+        reader.editor = editor
+        reader.startScanning(frozen: nil)
+        let deadline = ContinuousClock.now + .seconds(60)
+        while reader.scans?.running == true && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try editor.propose(profile: profile, referenceIDs: [])
+        let birth = try XCTUnwrap(editor.review?.items.first { $0.attribute == .birth })
+        XCTAssertEqual(birth.dateFormat, "MM/DD/YYYY")
+        XCTAssertEqual(birth.candidates.first?.value, "04/18/1991")
+    }
+
+    private func makeVaultForScan() -> ProfileVault {
+        addTeardownBlock { [root] in try? FileManager.default.removeItem(at: root) }
+        return ProfileVault(file: root.appendingPathComponent("profiles")) { [key] _ in key }
+    }
+
+    func testClearNumericDatesConvertToTargetOrder() {
+        var item = ReviewItem(
+            id: "dob", label: "Date of birth", attribute: .birth, page: 0, bounds: .zero, overlay: nil,
+            required: false)
+        item.dateFormat = "MM/DD/YYYY"
+        XCTAssertEqual(item.formatted("18/04/1991"), "04/18/1991")
+        XCTAssertEqual(item.formatted("1991-04-18"), "04/18/1991")
+        item.dateFormat = "DD.MM.YYYY"
+        XCTAssertEqual(item.formatted("04/18/1991"), "18.04.1991")
+    }
 }

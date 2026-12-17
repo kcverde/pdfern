@@ -55,6 +55,24 @@ struct ScanPage {
     let lines: [ScanLine]
     let fields: [BlankField]
     let widgets: [CGRect]
+    var dateSlots: [DateSlot] = []
+
+    func label(above field: BlankField) -> String? {
+        lines.filter {
+            let gap = ($0.unit.minY - field.unit.maxY) * size.height
+            return gap >= -2 && gap < 18 && abs($0.unit.minX - field.unit.minX) * size.width < 18
+        }.min(by: { $0.unit.minY < $1.unit.minY })?.text
+    }
+
+    func requestsToday(_ field: BlankField) -> Bool {
+        guard let label = label(above: field) else { return false }
+        let beside = lines.contains {
+            abs($0.unit.midY - field.unit.midY) * size.height < 32 && $0.unit.maxX < field.unit.minX
+                && ($0.text.localizedCaseInsensitiveContains("signature")
+                    || $0.text.localizedCaseInsensitiveContains("firma"))
+        }
+        return FormDate.isToday(label, besideSignature: beside)
+    }
 
     var size: CGSize {
         rotation % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
@@ -207,6 +225,9 @@ actor ScanWorker {
                     lines.append(line)
                 }
             }
+            let labeled = ScanPage(
+                crop: crop, rotation: geometry.rotation, fingerprint: geometry.fingerprint,
+                lines: lines, fields: [], widgets: widgets)
             let empty = fields.compactMap { field -> BlankField? in
                 guard
                     !lines.contains(where: {
@@ -220,17 +241,90 @@ actor ScanWorker {
                     return nil
                 }
                 var blank = field
-                if let label = lines.filter({
-                    let gap = ($0.unit.minY - field.unit.maxY) * size.height
-                    return gap >= -2 && gap < 18 && abs($0.unit.minX - field.unit.minX) * size.width < 18
-                }).min(by: { $0.unit.minY < $1.unit.minY }) {
-                    blank.role = BlankField.Role.inferred(from: label.text)
+                if let label = labeled.label(above: field) {
+                    blank.role = BlankField.Role.inferred(from: label)
                 }
                 return blank
             }
             return ScanPage(
                 crop: crop, rotation: geometry.rotation, fingerprint: geometry.fingerprint,
-                lines: lines, fields: empty, widgets: widgets)
+                lines: lines, fields: empty, widgets: widgets,
+                dateSlots: dateSlots(
+                    page: page, geometry: geometry, lines: lines, pixels: buffer, width: width, height: height))
         }
+    }
+
+    // A printed date underline isn't a widget. Require an actual empty line
+    // and a current-date label or "Date" next to the signature on the same row.
+    private func dateSlots(
+        page: PDFPage, geometry: ScanPage, lines: [ScanLine],
+        pixels: UnsafeBufferPointer<UInt8>, width: Int, height: Int
+    ) -> [DateSlot] {
+        let crop = geometry.crop
+        guard geometry.rotation == 0 else { return [] }
+        var labels = lines.map { ($0.text, geometry.pageRect($0.unit)) }
+        if let text = page.string as NSString? {
+            for line in page.selection(for: crop)?.selectionsByLine() ?? [] {
+                guard let string = line.string else { continue }
+                labels.append((string, line.bounds(for: page)))
+            }
+            // PDFKit can group the two captions into a single line.
+            let words = try? NSRegularExpression(pattern: #"(?i)\b(?:date|fecha)\b"#)
+            for match in words?.matches(in: text as String, range: NSRange(location: 0, length: text.length))
+                ?? []
+            {
+                guard let word = page.selection(for: match.range) else { continue }
+                let rect = word.bounds(for: page)
+                if labels.contains(where: { label, bounds in
+                    abs(bounds.midY - rect.midY) < 5 && FormDate.isToday(label) && bounds.minX < rect.minX - 40
+                }) {
+                    labels.append((text.substring(with: match.range), rect))
+                }
+            }
+        }
+        let sx = CGFloat(width) / crop.width
+        let sy = CGFloat(height) / crop.height
+        var results: [DateSlot] = []
+        for (text, label) in labels where crop.contains(label) && FormDate.isToday(text, besideSignature: true)
+        {
+            let beside = labels.contains { caption, rect in
+                abs(rect.midY - label.midY) < 10 && rect.minX < label.minX - 30
+                    && (caption.localizedCaseInsensitiveContains("signature")
+                        || caption.localizedCaseInsensitiveContains("firma"))
+            }
+            guard FormDate.isToday(text, besideSignature: beside) else { continue }
+            // A joint caption must be anchored at its date word, not the signature line.
+            if label.width > 180 && text.localizedCaseInsensitiveContains("signature") { continue }
+            let x = Int(((label.minX - crop.minX) + 6) * sx)
+            guard x >= 0, x < width else { continue }
+            let bottom = Int((crop.maxY - label.maxY) * sy)
+            let start = max(0, bottom - Int(16 * sy))
+            guard bottom > start, bottom < height else { continue }
+            for y in (start..<bottom).reversed() where pixels[y * width + x] < 215 {
+                var left = x
+                var right = x
+                while left > 0 && pixels[y * width + left - 1] < 215 { left -= 1 }
+                while right < width - 1 && pixels[y * width + right + 1] < 215 { right += 1 }
+                guard CGFloat(right - left) / sx >= 72, abs(CGFloat(left) / sx + crop.minX - label.minX) <= 8
+                else { continue }
+                let rect = CGRect(
+                    x: crop.minX + CGFloat(left) / sx, y: crop.maxY - CGFloat(y) / sy + 2,
+                    width: min(140, CGFloat(right - left) / sx), height: 20)
+                guard crop.contains(rect), !geometry.widgets.contains(where: { $0.intersects(rect) }),
+                    !results.contains(where: { $0.bounds.intersects(rect) }),
+                    page.selection(for: rect)?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        != false
+                else { break }
+                let upper = max(0, y - Int(22 * sy))
+                let lower = y - Int(3 * sy)
+                guard lower > upper else { break }
+                let occupied = (upper..<lower).contains { row in
+                    pixels[(row * width + left)..<(row * width + right)].contains { $0 < 200 }
+                }
+                if !occupied { results.append(DateSlot(bounds: rect, format: FormDate.mask(text))) }
+                break
+            }
+        }
+        return results
     }
 }
