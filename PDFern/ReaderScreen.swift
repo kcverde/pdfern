@@ -51,6 +51,9 @@ struct ReaderScreen: View {
             number = String(reader.pageNumber)
             editingPage = false
         }
+        .onChange(of: reader.editor?.hasRedactions) {
+            if reader.editor?.hasRedactions == true && reader.panel == .ask { reader.panel = nil }
+        }
         .onChange(of: reader.editor?.vault.profiles) { reader.editor?.profileDidChange() }
         .onChange(of: reader.panel) { if reader.panel != nil { reader.editor?.inspector = nil } }
         .onChange(of: reader.editor?.inspector) {
@@ -139,13 +142,18 @@ struct ReaderScreen: View {
             }
             Menu {
                 if let editor = reader.editor {
+                    Button("Redact…", systemImage: "rectangle.dashed") { editor.openInspector(.redact) }
+                        .disabled(!reader.document.allowsCopying || !reader.document.allowsPrinting)
                     Button("Markup…", systemImage: "pencil.tip") { editor.openInspector(.markup) }
+                        .disabled(editor.hasRedactions)
                     Button("Organize & Export…", systemImage: "rectangle.grid.2x2") {
                         reader.organize(beside: workspace?.available.first { $0 !== reader })
-                    }
+                    }.disabled(editor.hasRedactions)
                 }
                 Button("Ask PDF…", systemImage: "text.bubble", action: reader.ask)
-                    .disabled(reader.document.isEncrypted || !reader.document.allowsCopying)
+                    .disabled(
+                        reader.editor?.hasRedactions == true || reader.document.isEncrypted
+                            || !reader.document.allowsCopying)
                 if let workspace {
                     Button(
                         workspace.secondary == nil ? "Open Beside…" : "Separate Windows",

@@ -4,7 +4,7 @@
 
 A native Mac PDF reader and editor with optional cloud reading tools. Fill in a document, close it mid-edit and come back later. Export a separate copy while keeping the original intact.
 
-**Milestone 5 · Document tools** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
+**Milestone 6 · Sensitive exports evaluation** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
 Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses Apple Intelligence on supported Macs, checks suggestions against your selected sources and shows the evidence for review. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
@@ -16,7 +16,7 @@ Use full Xcode with the macOS 26 SDK or newer. The deployment target is macOS 14
 ./Scripts/prepare-pdf-tools.sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
-open release/PDFern-0.5.2.dmg
+open release/PDFern-0.6.0.dmg
 ```
 
 Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
@@ -33,6 +33,15 @@ Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad
 Markup is part of the encrypted working copy. The page organizer is a temporary workspace. Save each assembled PDF before closing it. The original and the existing draft are unchanged. To start from images alone, choose **Create PDF from Images or Files** in Recents. Crops and markup never securely erase content.
 
 For PDF output, choose Original, Balanced or Smaller and optionally require an opening password. **Prepare Preview** builds the file, checks it, and shows its actual size. PDFern does not save the export password. PNG and JPEG outputs are unencrypted. Use a new destination for every export. Protected inputs remain read-only.
+
+### Redact · synthetic evaluation only
+
+**Do not use this feature to release sensitive material.** Independent security assessment is pending. The standard build supports staging and preview. To exercise the save step locally, run `./Scripts/build-reader.sh --evaluate-redaction` and open `release/PDFern-0.6.0-evaluation.dmg`. Both builds use the same local working copies.
+
+1. Open a fictional PDF and choose **Tools → Redact**. Select text and choose **Mark Selected Text**, draw a box, or press ⌘K in the panel to add one. Select a region in the list to move or resize it with the keyboard. Adding a region revokes any signature approval.
+2. **Find All** checks embedded text, annotations, field values and a fresh OCR pass over the visible pages. Check results individually with **Show**, **Mark** and **Skip**. The same text can appear twice. OCR marks entire lines. On supported Macs, **Suggest on This Page** uses Apple Intelligence locally. Both methods can miss sensitive content.
+3. **Preview All Pages** shows the rebuilt, image-only PDF. Check the visible content and edges of every mark. Tick each reviewed page before choosing **Approve & Save Test Copy** in the evaluation build. Use a new destination. Image-only files can grow and lose selectable text, forms, search and screen reader access to the text.
+4. Red outlines are pending marks. The original and encrypted working copy retain the underlying text. Ordinary export, printing and Ask are paused while marks remain. Remove the marks or discard the working copy to resume ordinary exports of the unredacted document. Older versions cannot open histories containing redaction marks.
 
 ### Optional AI reading
 
@@ -86,9 +95,11 @@ This version edits ordinary, printable single-line text fields and adds single-l
 
 Recents stores up to 20 read-only security-scoped bookmarks in an encrypted file under the app’s Application Support folder. The key stays in the Mac keychain. A differently signed build may require renewed Keychain access. Page previews are generated in memory and skipped for encrypted files. If a bookmark is stale, locate the source again with Open PDF.
 
-See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Milestone 6 covers sensitive exports. Permanent redaction is unavailable.
+See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md).
 
 ## Checking exports
+
+Run `./Scripts/check-redaction.sh` with qpdf, Poppler and a Python environment containing pypdf, ReportLab and Pillow. Set `PYTHON` to that environment’s Python executable. The probe makes its own fictional documents and checks independent extraction, rendering, pixel boundaries, object structure and OCR disagreement.
 
 Run `./Scripts/check-tools.sh` to check page assembly, form independence, AES-256 output, image conversion and markup. The app includes [third-party notices](Native/Notices.txt). This software is based in part on the work of the Independent JPEG Group.
 

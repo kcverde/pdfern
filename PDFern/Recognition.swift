@@ -117,16 +117,27 @@ actor ScanWorker {
         return hash
     }
 
-    func scan(_ index: Int, language: ScanLanguage) async throws -> ScanPage {
+    func openForRedaction(source: Data, answers: Answers) throws -> Int {
+        guard let doc = PDFDocument(data: source), doc.allowsCopying, !doc.isEncrypted else {
+            throw CopyError.protected
+        }
+        try Form.apply(answers, to: doc)
+        pdf = doc
+        return doc.pageCount
+    }
+
+    func scan(_ index: Int, language: ScanLanguage, unmasked: Bool = false) async throws -> ScanPage {
         let request = VNRecognizeTextRequest()
         return try await withTaskCancellationHandler {
-            try recognize(index, language: language, request: request)
+            try recognize(index, language: language, request: request, unmasked: unmasked)
         } onCancel: {
             request.cancel()
         }
     }
 
-    private func recognize(_ index: Int, language: ScanLanguage, request: VNRecognizeTextRequest) throws
+    private func recognize(
+        _ index: Int, language: ScanLanguage, request: VNRecognizeTextRequest, unmasked: Bool
+    ) throws
         -> ScanPage
     {
         try autoreleasepool {
@@ -155,8 +166,14 @@ actor ScanWorker {
             )
             .concatenating(CGAffineTransform(scaleX: canvas.width / size.width, y: canvas.height / size.height))
             surface.saveGState()
-            surface.concatenate(transform)
-            surface.drawPDFPage(ref)
+            if unmasked {
+                // Inspect what will be rendered, even under a contradictory hidden text layer.
+                surface.scaleBy(x: canvas.width / size.width, y: canvas.height / size.height)
+                page.draw(with: .cropBox, to: surface)
+            } else {
+                surface.concatenate(transform)
+                surface.drawPDFPage(ref)
+            }
             surface.restoreGState()
             guard let pixels = surface.data else { throw CopyError.incompatible }
             let buffer = UnsafeBufferPointer(
@@ -165,7 +182,8 @@ actor ScanWorker {
             var hash = SHA256()
             hash.update(data: Data("form-v1|\(crop)|\(ref.rotationAngle)|\(widgets)".utf8))
             hash.update(bufferPointer: UnsafeRawBufferPointer(buffer))
-            let boxes = BlankField.detect(pixels: buffer, width: width, height: height, size: size)
+            let boxes =
+                unmasked ? [] : BlankField.detect(pixels: buffer, width: width, height: height, size: size)
             let geometry = ScanPage(
                 crop: crop, rotation: Int(ref.rotationAngle), fingerprint: Data(hash.finalize()),
                 lines: [], fields: [], widgets: widgets)
@@ -175,8 +193,8 @@ actor ScanWorker {
 
             // Mask embedded words, not whole lines. A mixed line can contain both a native
             // label and a scanned answer. Exclude PDF widgets from recognition as well.
-            for rect in widgets { surface.fill(rect.applying(transform)) }
-            let native = page.numberOfCharacters
+            if !unmasked { for rect in widgets { surface.fill(rect.applying(transform)) } }
+            let native = unmasked ? 0 : page.numberOfCharacters
             if native > 0 {
                 for i in 0..<native {
                     if i % 256 == 0 { try Task.checkCancellation() }
@@ -189,7 +207,7 @@ actor ScanWorker {
             var lines: [ScanLine] = []
             try Task.checkCancellation()
             // Avoid invoking Vision on a page that is blank after masking.
-            if buffer.contains(where: { $0 < 200 }) {
+            if unmasked || buffer.contains(where: { $0 < 200 }) {
                 guard let image = surface.makeImage() else { throw CopyError.incompatible }
                 request.recognitionLevel = .accurate
                 request.usesLanguageCorrection = true
@@ -228,6 +246,7 @@ actor ScanWorker {
             let labeled = ScanPage(
                 crop: crop, rotation: geometry.rotation, fingerprint: geometry.fingerprint,
                 lines: lines, fields: [], widgets: widgets)
+            if unmasked { return labeled }
             let empty = fields.compactMap { field -> BlankField? in
                 guard
                     !lines.contains(where: {

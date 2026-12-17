@@ -155,7 +155,7 @@ struct AskPanel: View {
                         Button("Send Once") {
                             preview = nil
                             run(request, secret: approval.key)
-                        }.disabled(!cloud.enabled)
+                        }.disabled(!cloud.enabled || reader.editor?.hasRedactions == true)
                     }
                 }.padding(20).frame(width: 530, height: 480)
             }
@@ -201,8 +201,10 @@ struct AskPanel: View {
         preview = nil
     }
     private func run(_ request: ReadingRequest, secret: String? = nil) {
+        guard reader.editor?.hasRedactions != true else { return }
         let token = generation
         task = Task {
+            guard reader.editor?.hasRedactions != true, !Task.isCancelled else { return }
             defer { if token == generation { task = nil } }
             do {
                 let response: ReadingAnswer

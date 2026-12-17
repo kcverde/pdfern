@@ -180,6 +180,7 @@ struct ReadingRequest: Identifiable {
         reader: Reader, provider: Provider, model: String, action: Action, question: String, selection: Bool,
         range: String
     ) throws -> Self {
+        guard reader.editor?.hasRedactions != true else { throw CopyError.pendingRedactions }
         guard reader.document.allowsCopying, !reader.document.isEncrypted else { throw AskError.noText }
         if (action == .question || action == .translate)
             && question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

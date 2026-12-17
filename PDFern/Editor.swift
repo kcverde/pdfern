@@ -81,12 +81,13 @@ final class Editor {
         self.detached = detached
         stamp = restored?.0.stamp ?? (try? SourceStamp(url))
         if let (draft, data) = restored {
-            try prepare(data)
+            try prepare(data, allowRotation: true)
             self.draft = draft
             if draft.answers.review != nil { try? vault.load() }
             didSubmit = true
             refresh()
         }
+        view.blockOutput = { [weak self] in self?.hasRedactions == true }
         view.onFieldDrag = { [weak self] page, start, point, end in
             self?.dragField(page: page, from: start, to: point, end: end)
         }
@@ -102,11 +103,12 @@ final class Editor {
         if draft.page > 0, let page = view.document?.page(at: draft.page - 1) { view.go(to: page) }
     }
 
-    private func prepare(_ data: Data) throws {
+    private func prepare(_ data: Data, allowRotation: Bool) throws {
         guard let clean = PDFDocument(data: data), clean.pageCount == view.document?.pageCount else {
             throw CopyError.changed
         }
-        try Form.supported(clean)
+        try Form.supported(clean, allowRotation: allowRotation)
+        rotated = (0..<clean.pageCount).contains { clean.page(at: $0)?.rotation != 0 }
         fields = Form.widgets(clean).compactMap { widget in
             guard let page = widget.page, let name = widget.fieldName else { return nil }
             let top = CGRect(
@@ -133,15 +135,21 @@ final class Editor {
         source = data
     }
 
-    private func begin() throws {
-        if source != nil { return }
+    private var rotated = false
+    private func begin(allowRotation: Bool = false) throws {
+        if source != nil {
+            if rotated && !allowRotation { throw CopyError.incompatible }
+            return
+        }
         guard let stamp, try SourceStamp(url) == stamp else { throw CopyError.changed }
         let bytes = try Data(contentsOf: url)
         guard try SourceStamp(url) == stamp else { throw CopyError.changed }
-        try prepare(bytes)
+        try prepare(bytes, allowRotation: allowRotation)
     }
 
-    enum Inspector { case setup, review, sign, learn, markup }
+    enum Inspector { case setup, review, sign, learn, markup, redact }
+    var drawingRegion = false
+    private var regionGuides: [PDFAnnotation] = []
     var markTool = PageMark.Tool.highlight
     var markInk = PageMark.Ink.yellow
     var markWidth: CGFloat = 2
@@ -152,9 +160,13 @@ final class Editor {
     private var renderedMarks: [PDFAnnotation] = []
     var inspector: Inspector? {
         didSet {
-            if oldValue == .markup { clearDrawing() }
+            if oldValue == .markup || oldValue == .redact { clearDrawing() }
+            if oldValue == .redact { drawingRegion = false }
             if oldValue == .sign && inspector != .sign { clearMarkPreview() }
             if oldValue == .review && inspector != .review { clearIndicator() }
+            if review != nil && (oldValue == .redact || inspector == .redact) && oldValue != inspector {
+                refresh()
+            }
         }
     }
     var vault = ProfileVault.shared
@@ -216,6 +228,7 @@ final class Editor {
     }
 
     func inspectFields(_ index: Int) {
+        guard !hasRedactions else { return }
         do {
             try begin()
             finish()
@@ -240,6 +253,10 @@ final class Editor {
 
     // A drag previews the outline only. Commit one undo step on mouse-up.
     func dragField(page: PDFPage, from start: CGPoint, to point: CGPoint, end: Bool) {
+        if inspector == .redact && drawingRegion {
+            dragRegion(page, start, point, end)
+            return
+        }
         if inspector == .markup {
             dragMark(page, start, point, end)
             return
@@ -373,7 +390,7 @@ final class Editor {
     }
 
     func exportSearchable() {
-        guard let scans, scans.ready, let digest = scans.digest, !exporting else { return }
+        guard !hasRedactions, let scans, scans.ready, let digest = scans.digest, !exporting else { return }
         view.window?.makeFirstResponder(nil)
         finish()
         guard let suffix = exportSuffix() else { return }
@@ -402,6 +419,7 @@ final class Editor {
     }
 
     func toggle() {
+        guard !hasRedactions else { return }
         if showing {
             finish()
             showing = false
@@ -431,7 +449,9 @@ final class Editor {
     func click(page: PDFPage, at point: CGPoint) -> Bool {
         guard let document = view.document else { return false }
         let index = document.index(for: page)
+        if inspector == .redact { return drawingRegion && !exporting }
         if inspector == .markup { return startMark(page, index, point) }
+        if hasRedactions { return false }
         if inspector == .sign, var mark = pendingMark {
             mark.page = index
             mark.bounds.origin = CGPoint(x: point.x, y: point.y)
@@ -667,7 +687,8 @@ final class Editor {
     }
 
     func undo(redo: Bool = false) {
-        if inspector == .markup { clearDrawing() }
+        guard !exporting else { return }
+        if inspector == .markup || inspector == .redact { clearDrawing() }
         finish()
         guard var current = draft else { return }
         if redo {
@@ -696,7 +717,7 @@ final class Editor {
         guard let pdf = view.document else { return }
         var answers = draft?.answers ?? Answers()
         var proposedIDs = Set<String>()
-        if reviewIsCurrent, let ready = answers.review?.items {
+        if !hasRedactions, inspector != .redact, reviewIsCurrent, let ready = answers.review?.items {
             for item in ready where item.value(in: answers).isEmpty {
                 if let value = item.previewValue, fits(value, item) {
                     proposedIDs.insert(item.id)
@@ -773,6 +794,24 @@ final class Editor {
             signedAnnotations.append(contentsOf: ink)
             for annotation in ink { page.addAnnotation(annotation) }
             changed.insert(mark.page)
+        }
+        for guide in regionGuides {
+            if let page = guide.page {
+                changed.insert(pdf.index(for: page))
+                page.removeAnnotation(guide)
+            }
+        }
+        regionGuides.removeAll()
+        for region in regions {
+            guard let page = pdf.page(at: region.page) else { continue }
+            let guide = Self.regionGuide(region.bounds)
+            page.addAnnotation(guide)
+            regionGuides.append(guide)
+            changed.insert(region.page)
+        }
+        if hasRedactions {
+            showing = false
+            if inspector != nil && inspector != .redact { inspector = .redact }
         }
         for index in changed { if let page = pdf.page(at: index) { view.annotationsChanged(on: page) } }
         if let scans { showGuides(scans.visible) }
@@ -862,6 +901,7 @@ final class Editor {
     }
 
     func export(_ kind: ExportKind) {
+        guard !hasRedactions else { return }
         view.window?.makeFirstResponder(nil)
         finish()
         guard let draft, let source, !exporting else { return }
@@ -897,7 +937,13 @@ extension Editor {
 
     func openInspector(_ panel: Inspector) {
         do {
-            try begin()
+            guard panel == .redact || !hasRedactions else { throw CopyError.pendingRedactions }
+            try begin(allowRotation: panel == .redact)
+            if panel == .redact
+                && (view.document?.allowsCopying != true || view.document?.allowsPrinting != true)
+            {
+                throw CopyError.protected
+            }
             if panel == .setup || panel == .review || panel == .learn { try vault.load() }
             finish()
             leaveFieldTools()
@@ -944,6 +990,7 @@ extension Editor {
     func prepareAutofill(profile: Profile, referenceIDs: Set<UUID>, session: [ReferenceFile], note: String)
         throws -> AutofillPlan
     {
+        guard !hasRedactions else { throw CopyError.pendingRedactions }
         try begin()
         guard vault.profile(profile.id)?.revision == profile.revision else { throw CopyError.staleProfile }
         finish()
@@ -1271,6 +1318,7 @@ extension Editor {
     }
 
     func approveMark() throws {
+        guard !hasRedactions else { throw CopyError.pendingRedactions }
         try begin()
         guard let mark = pendingMark, let pdf = view.document, let source, let stamp else {
             throw CopyError.invalidMark
@@ -1455,6 +1503,7 @@ extension Editor {
     }
 
     func pageSource() throws -> Data {
+        guard !hasRedactions else { throw CopyError.pendingRedactions }
         guard !exporting, pendingMark == nil, draft?.signatures?.isEmpty != false else {
             throw BookError.signed
         }
@@ -1578,4 +1627,129 @@ extension Editor {
         commit(next)
         if let page = view.document?.page(at: current.page) { view.go(to: current.bounds, on: page) }
     }
+}
+
+extension Editor {
+    var regions: [RedactionRegion] { draft?.answers.redactions ?? [] }
+    var pendingRegionLabel: String {
+        regions.count == 1 ? "1 pending region" : "\(regions.count) pending regions"
+    }
+    var hasRedactions: Bool { draft?.answers.hasRedactions == true }
+    var currentPageIndex: Int {
+        guard let pdf = view.document, let page = view.currentPage else { return 0 }
+        return pdf.index(for: page)
+    }
+
+    private static func regionGuide(_ bounds: CGRect) -> PDFAnnotation {
+        let guide = PDFAnnotation(bounds: bounds, forType: .square, withProperties: nil)
+        guide.color = .systemRed
+        guide.interiorColor = NSColor.systemRed.withAlphaComponent(0.25)
+        guide.isReadOnly = true
+        guide.shouldPrint = false
+        return guide
+    }
+
+    private func dragRegion(_ page: PDFPage, _ start: CGPoint, _ point: CGPoint, _ end: Bool) {
+        clearDrawing()
+        guard let pdf = view.document else { return }
+        let box = CGRect(x: start.x, y: start.y, width: point.x - start.x, height: point.y - start.y)
+            .standardized.intersection(page.bounds(for: .cropBox))
+        guard box.width >= 1, box.height >= 1 else { return }
+        if end {
+            replaceRegions(regions + [RedactionRegion(page: pdf.index(for: page), bounds: box)])
+        } else {
+            let guide = Self.regionGuide(box)
+            drawing = guide
+            page.addAnnotation(guide)
+            view.annotationsChanged(on: page)
+        }
+    }
+
+    @discardableResult func replaceRegions(_ items: [RedactionRegion]) -> Bool {
+        guard inspector == .redact, !exporting, let pdf = view.document else { return false }
+        var items = items
+        for index in items.indices {
+            guard let page = pdf.page(at: items[index].page),
+                let clipped = items[index].clipped(to: page.bounds(for: .cropBox))
+            else {
+                message = "Keep the region inside the page."
+                return false
+            }
+            items[index].bounds = clipped
+        }
+        clearIndicator()
+        var next = draft?.answers ?? Answers()
+        next.redactions = items.isEmpty ? nil : items
+        commit(next)
+        return regions == items
+    }
+
+    func redactSelection() {
+        guard let pdf = view.document, let selection = view.currentSelection else {
+            message = "Select text on the page first."
+            return
+        }
+        let areas = RedactionSearch.rectangles(selection, in: pdf)
+        guard !areas.isEmpty else {
+            message = "Draw a region over this area instead."
+            return
+        }
+        if replaceRegions(regions + areas) { view.clearSelection() }
+    }
+
+    func revealRegion(_ region: RedactionRegion) {
+        guard let page = view.document?.page(at: region.page) else { return }
+        view.go(to: region.bounds.insetBy(dx: -10, dy: -10), on: page)
+        indicate(page: region.page, bounds: region.bounds)
+    }
+
+    func redactionSearch() throws -> RedactionSearch {
+        guard let source else { throw CopyError.unavailable }
+        return RedactionSearch(source: source, answers: draft?.answers ?? Answers(), scans: [:])
+    }
+
+    func prepareRedaction() async throws -> RedactedPDF {
+        guard !exporting, let source, let draft, hasRedactions, !overflow else { throw CopyError.invalidOutput }
+        let version = editVersion
+        let job = Task.detached(priority: .userInitiated) {
+            try RedactedPDF.build(source: source, draft: draft, version: version)
+        }
+        let copy = try await withTaskCancellationHandler {
+            try await job.value
+        } onCancel: {
+            job.cancel()
+        }
+        guard editVersion == version else { throw CopyError.changed }
+        return copy
+    }
+
+    func approvedCopy(_ copy: RedactedPDF) -> Bool {
+        !exporting && hasRedactions && regions == copy.regions && editVersion == copy.version
+    }
+
+    #if DEBUG || REDACTION_EVALUATION
+        func saveEvaluation(_ copy: RedactedPDF) async throws -> Bool {
+            guard approvedCopy(copy) else {
+                throw CopyError.changed
+            }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pdf]
+            panel.nameFieldStringValue = "Evaluation Copy.pdf"
+            panel.message =
+                "For synthetic testing only. The original and working copy will retain their contents."
+            guard panel.runModal() == .OK, let destination = panel.url else { return false }
+            guard approvedCopy(copy) else { throw CopyError.changed }
+            exporting = true
+            let original = url
+            defer { exporting = false }
+            try await Task.detached(priority: .userInitiated) {
+                try PDFDestinationWriter.write(to: destination, original: original) {
+                    try RasterVerifier.check(copy)
+                    return copy.bytes
+                }
+            }.value
+            NSWorkspace.shared.activateFileViewerSelecting([destination])
+            return true
+        }
+    #endif
 }

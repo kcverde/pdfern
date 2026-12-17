@@ -52,14 +52,16 @@ struct EditBar: View {
                 Button("Redo", systemImage: "arrow.uturn.forward") { editor.undo(redo: true) }
                     .disabled(!editor.canRedo).labelStyle(.iconOnly).help("Redo edit")
                 if !editor.showing { Spacer() }
-                if editor.review != nil {
+                if editor.hasRedactions {
+                    Button("Review \(editor.pendingRegionLabel)") { editor.openInspector(.redact) }
+                } else if editor.review != nil {
                     Button("Review", systemImage: "checklist") { editor.openInspector(.review) }
                         .help("Review saved answers")
                 }
                 if editor.saveFailed {
                     Button("Retry Save") { editor.flush() }
                 }
-                if editor.draft?.signatureRemoved == true {
+                if !editor.hasRedactions && editor.draft?.signatureRemoved == true {
                     Button("Sign again") { editor.openInspector(.sign) }.foregroundStyle(.orange)
                 }
                 Text(editor.status).font(.callout).foregroundStyle(editor.saveFailed ? Color.red : .secondary)
@@ -95,11 +97,11 @@ struct EditTools: View {
             editor.inspector = nil
             editor.toggle()
         }
-        .help("Fill a text field or place text on a page")
+        .help("Fill a text field or place text on a page").disabled(editor.hasRedactions)
         Button("Autofill") { editor.openInspector(.setup) }
-            .fixedSize().help("Suggest answers from a profile")
+            .fixedSize().help("Suggest answers from a profile").disabled(editor.hasRedactions)
         Button("Sign", systemImage: "signature") { editor.openInspector(.sign) }
-            .labelStyle(.iconOnly).help("Sign document")
+            .labelStyle(.iconOnly).help("Sign document").disabled(editor.hasRedactions)
         Menu {
             Button("Searchable PDF…", action: editor.exportSearchable).disabled(editor.scans?.ready != true)
             Button("Editable PDF…") { editor.export(.editable) }.disabled(!editor.hasDraft)
@@ -109,7 +111,7 @@ struct EditTools: View {
         } label: {
             Label("Export", systemImage: "square.and.arrow.up")
         }
-        .fixedSize().disabled(editor.exporting || editor.overflow)
+        .fixedSize().disabled(editor.hasRedactions || editor.exporting || editor.overflow)
         .alert(
             "PDFern",
             isPresented: Binding(
