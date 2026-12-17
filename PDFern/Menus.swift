@@ -72,9 +72,11 @@ extension Application: NSMenuItemValidation {
         add(file, "Show Recents", "r", #selector(showRecents), target: self)
         file.addItem(.separator())
         add(file, "Close Window", "w", #selector(NSWindow.performClose(_:)))
+        add(file, "Export Editable PDF…", "e", #selector(exportPDF), target: self)
+        file.items.last?.keyEquivalentModifierMask = [.command, .shift]
         let edit = menu("Edit")
-        add(edit, "Undo", "z", Selector(("undo:")))
-        add(edit, "Redo", "z", Selector(("redo:")))
+        add(edit, "Undo", "z", #selector(undo(_:)))
+        add(edit, "Redo", "z", #selector(redo(_:)))
         edit.items.last?.keyEquivalentModifierMask = [.command, .shift]
         edit.addItem(.separator())
         add(edit, "Cut", "x", #selector(NSText.cut(_:)))
@@ -97,6 +99,12 @@ extension Application: NSMenuItemValidation {
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(undo(_:)) { return active?.editor?.canUndo == true }
+        if item.action == #selector(redo(_:)) { return active?.editor?.canRedo == true }
+        if item.action == #selector(exportPDF) {
+            guard let editor = active?.editor else { return false }
+            return editor.hasDraft && !editor.exporting && !editor.overflow
+        }
         guard item.action == #selector(runCommand(_:)) else { return true }
         guard let reader = active, let command = Command(rawValue: item.title) else { return false }
         switch command {
@@ -108,6 +116,11 @@ extension Application: NSMenuItemValidation {
         default: return true
         }
     }
+
+    @objc private func exportPDF() { active?.editor?.export(.editable) }
+
+    @objc func undo(_ sender: Any?) { active?.editor?.undo() }
+    @objc func redo(_ sender: Any?) { active?.editor?.undo(redo: true) }
 
     @objc private func runCommand(_ item: NSMenuItem) {
         guard let reader = active, let command = Command(rawValue: item.title) else { return }

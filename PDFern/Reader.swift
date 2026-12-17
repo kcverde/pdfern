@@ -4,6 +4,28 @@ import PDFKit
 
 // Only navigation inside the open document is supported in the reader.
 final class ReadingView: PDFView {
+    var onPageClick: ((PDFPage, CGPoint) -> Bool)?
+    private var monitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard let self, event.window === self.window, self.onPageClick != nil else { return event }
+            let point = self.convert(event.locationInWindow, from: nil)
+            guard let hit = self.window?.contentView?.hitTest(event.locationInWindow),
+                let documentView = self.documentView, hit == documentView || hit.isDescendant(of: documentView),
+                self.visibleRect.contains(point), let page = self.page(for: point, nearest: false),
+                self.onPageClick?(page, self.convert(point, to: page)) == true
+            else { return event }
+            return nil
+        }
+    }
+
     override func perform(_ action: PDFAction) {
         if let local = action as? PDFActionGoTo {
             go(to: local.destination)
@@ -33,6 +55,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     let url: URL
     let document: PDFDocument
     let view = ReadingView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+    var editor: Editor?
     var panel: Panel?
     var focusSearch = 0
     private(set) var hasNext = false
@@ -95,6 +118,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     }
 
     func close() {
+        view.onPageClick = nil
         debounce?.cancel()
         acceptingHits = false
         pendingQuery = nil

@@ -80,7 +80,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for url in urls {
             do {
                 if let existing = windows.first(where: {
-                    $0.value.url.standardizedFileURL == url.standardizedFileURL
+                    $0.value.url.resolvingSymlinksInPath().standardizedFileURL
+                        == url.resolvingSymlinksInPath().standardizedFileURL
                 }) {
                     existing.key.makeKeyAndOrderFront(nil)
                     gallery?.close()
@@ -88,15 +89,55 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     continue
                 }
                 let access = FileAccess(url)
-                let document = try Self.load(url)
-                if document.isLocked && !unlock(document, name: url.lastPathComponent) { continue }
-                guard document.pageCount > 0, document.page(at: 0) != nil else { throw OpenError.invalid }
-                let reader = Reader(access: access, document: document)
+                let store = DraftStore(url: url)
+                var saved: (Draft, Data)?
+                var readOnly = false
+                var detached = false
+                do { saved = try store.restore() } catch {
+                    let alert = NSAlert()
+                    alert.messageText = "Working copy unavailable"
+                    alert.informativeText =
+                        "Your saved work is unchanged. Check Keychain access and reopen the file to retry."
+                    alert.addButton(withTitle: "View Original Only")
+                    alert.addButton(withTitle: "Cancel")
+                    guard alert.runModal() == .alertFirstButtonReturn else { continue }
+                    readOnly = true
+                }
+                if let draft = saved?.0, (try? draft.matches(url)) != true {
+                    let alert = NSAlert()
+                    alert.messageText = "The original has changed"
+                    alert.informativeText =
+                        "Your edits belong to the saved version. The current file can be viewed separately without applying those edits."
+                    alert.addButton(withTitle: "Open Saved Version")
+                    alert.addButton(withTitle: "View Current File")
+                    alert.addButton(withTitle: "Cancel")
+                    switch alert.runModal() {
+                    case .alertFirstButtonReturn: detached = true
+                    case .alertSecondButtonReturn:
+                        readOnly = true
+                        saved = nil
+                    default: continue
+                    }
+                }
+                let display: PDFDocument
+                if let saved {
+                    guard let frozen = PDFDocument(data: saved.1) else { throw CopyError.unavailable }
+                    display = frozen
+                } else {
+                    display = try Self.load(url)
+                    if display.isLocked && !unlock(display, name: url.lastPathComponent) { continue }
+                }
+                guard display.pageCount > 0, display.page(at: 0) != nil else { throw OpenError.invalid }
+                let reader = Reader(access: access, document: display)
+                if !readOnly && !display.isEncrypted {
+                    reader.editor = try Editor(
+                        url: url, view: reader.view, store: store, restored: saved, detached: detached)
+                }
                 let window = makeWindow(title: url.lastPathComponent)
                 if let origin = NSApp.mainWindow?.frame, !windows.isEmpty {
                     window.cascadeTopLeft(from: NSPoint(x: origin.minX, y: origin.maxY))
                 }
-                window.representedURL = url
+                if !detached { window.representedURL = url } else { window.title += " — Saved Version" }
                 windows[window] = reader
                 window.contentView = NSHostingView(
                     rootView: DropZone(open: open) {
@@ -104,6 +145,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     })
                 window.makeKeyAndOrderFront(nil)
                 window.makeFirstResponder(reader.view)
+                reader.editor?.restoreViewport()
                 gallery?.close()
                 recordRecent(url)
             } catch {
@@ -158,6 +200,40 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             alert.informativeText = "Incorrect password. Try again."
         }
         return false
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let editor = windows[sender]?.editor else { return true }
+        if editor.exporting {
+            NSSound.beep()
+            return false
+        }
+        guard sender.makeFirstResponder(nil) else { return false }
+        editor.finish()
+        if editor.flush() { return true }
+        let alert = NSAlert()
+        alert.messageText = "The working copy couldn’t be saved"
+        alert.informativeText = "Keep this window open to retry or export a separate PDF."
+        alert.addButton(withTitle: "Keep Open")
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Export Copy…")
+        let discard = alert.addButton(withTitle: "Close Without Saving")
+        discard.hasDestructiveAction = true
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: return editor.flush()
+        case NSApplication.ModalResponse(rawValue: 1003): return true
+        case .alertThirdButtonReturn: editor.export(.editable)
+        default: break
+        }
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for window in windows.keys where !windowShouldClose(window) {
+            window.makeKeyAndOrderFront(nil)
+            return .terminateCancel
+        }
+        return .terminateNow
     }
 
     func windowWillClose(_ notification: Notification) {

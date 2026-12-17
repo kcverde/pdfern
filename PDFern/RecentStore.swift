@@ -39,7 +39,7 @@ final class RecentStore {
 
     init(
         file: URL = URL.applicationSupportDirectory.appendingPathComponent("Recents.v1"),
-        getKey: @escaping (Bool) throws -> SymmetricKey = RecentStore.key
+        getKey: @escaping (Bool) throws -> SymmetricKey = { try RecentStore.key(create: $0) }
     ) {
         self.file = file
         self.getKey = getKey
@@ -108,10 +108,10 @@ final class RecentStore {
     }
 
     // Never create a replacement key for an existing history.
-    private nonisolated static func key(create: Bool) throws -> SymmetricKey {
+    nonisolated static func key(create: Bool, service: String = "Recents") throws -> SymmetricKey {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.kverde.PDFern.Recents",
+            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "com.kverde.PDFern") + "." + service,
             kSecAttrAccount as String: "v1",
             kSecReturnData as String: true,
         ]

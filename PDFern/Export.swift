@@ -1,0 +1,221 @@
+import AppKit
+import CryptoKit
+import PDFKit
+
+enum ExportKind: String, CaseIterable {
+    case editable = "Editable PDF"
+    case flat = "Flattened PDF"
+}
+
+enum Form {
+    static func supported(_ pdf: PDFDocument) throws {
+        guard !pdf.isEncrypted, pdf.allowsDocumentChanges, pdf.allowsFormFieldEntry,
+            let catalog = pdf.documentRef?.catalog
+        else { throw CopyError.protected }
+        var form: CGPDFDictionaryRef?
+        var object: CGPDFObjectRef?
+        if CGPDFDictionaryGetDictionary(catalog, "AcroForm", &form), let form {
+            var flags: CGPDFInteger = 0
+            if CGPDFDictionaryGetObject(form, "XFA", &object)
+                || (CGPDFDictionaryGetInteger(form, "SigFlags", &flags) && flags != 0)
+            {
+                throw CopyError.protected
+            }
+        }
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index), page.rotation == 0 else { throw CopyError.incompatible }
+            for widget in page.annotations where widget.type == "Widget" {
+                if widget.widgetFieldType.rawValue == "Sig" || widget.widgetFieldType.rawValue == "/Sig" {
+                    throw CopyError.protected
+                }
+            }
+        }
+    }
+
+    static func widgets(_ pdf: PDFDocument) -> [PDFAnnotation] {
+        (0..<pdf.pageCount).flatMap { pdf.page(at: $0)?.annotations ?? [] }
+            .filter {
+                $0.type == "Widget" && $0.widgetFieldType == .text && !$0.isPasswordField && !$0.isReadOnly
+                    && !$0.hasComb && !$0.isMultiline && $0.shouldDisplay && $0.shouldPrint
+                    && !($0.fieldName ?? "").isEmpty
+            }
+    }
+
+    static func overlay(_ item: OverlayText) -> PDFAnnotation {
+        let text = PDFAnnotation(bounds: item.bounds, forType: .freeText, withProperties: nil)
+        text.userName = "PDFern"
+        text.contents = item.text
+        text.font = NSFont(name: "Helvetica", size: 12)
+        text.fontColor = .black
+        text.color = .clear
+        let border = PDFBorder()
+        border.lineWidth = 0
+        text.border = border
+        // Leading whitespace makes PDFKit serialize /DA as a PDF string instead of a name.
+        text.setValue(" /Helvetica 12 Tf 0 g", forAnnotationKey: .defaultAppearance)
+        return text
+    }
+
+    static func fits(_ text: String, in bounds: CGRect, font: NSFont?) -> Bool {
+        let font = font.flatMap { $0.pointSize > 0 ? $0 : nil } ?? NSFont.systemFont(ofSize: 10)
+        return !text.contains(where: \.isNewline)
+            && (text as NSString).size(withAttributes: [.font: font]).width + 6 <= bounds.width
+            && font.capHeight - font.descender <= bounds.height
+    }
+
+    static func apply(_ answers: Answers, to pdf: PDFDocument) throws {
+        let fields = Dictionary(grouping: widgets(pdf)) { $0.fieldName ?? "" }
+        for (name, value) in answers.fields {
+            guard let group = fields[name] else { throw CopyError.incompatible }
+            for field in group {
+                guard field.maximumLength <= 0 || value.utf16.count <= field.maximumLength,
+                    fits(value, in: field.bounds, font: field.font)
+                else { throw CopyError.overflow }
+                field.widgetStringValue = value
+            }
+        }
+        for item in answers.overlays {
+            guard let page = pdf.page(at: item.page),
+                page.bounds(for: .cropBox).insetBy(dx: -0.001, dy: -0.001).contains(item.bounds),
+                fits(item.text, in: item.bounds, font: NSFont(name: "Helvetica", size: 12))
+            else { throw CopyError.overflow }
+            page.addAnnotation(overlay(item))
+        }
+    }
+}
+
+struct ExportJob {
+    let source: Data
+    let draft: Draft
+    let kind: ExportKind
+
+    // PDFKit burn-in removes page widgets but can leave the AcroForm field tree.
+    // Re-emit the painted pages without the document catalog or annotations.
+    private func flatten(_ data: Data) throws -> Data {
+        guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider),
+            pdf.numberOfPages > 0
+        else { throw CopyError.invalidOutput }
+        let bytes = NSMutableData()
+        guard let consumer = CGDataConsumer(data: bytes),
+            let context = CGContext(consumer: consumer, mediaBox: nil, nil)
+        else { throw CopyError.invalidOutput }
+        for number in 1...pdf.numberOfPages {
+            guard let page = pdf.page(at: number), page.rotationAngle == 0 else { throw CopyError.incompatible }
+            var media = page.getBoxRect(.mediaBox)
+            var crop = page.getBoxRect(.cropBox)
+            context.beginPDFPage(
+                [
+                    kCGPDFContextMediaBox as String: Data(bytes: &media, count: MemoryLayout<CGRect>.size),
+                    kCGPDFContextCropBox as String: Data(bytes: &crop, count: MemoryLayout<CGRect>.size),
+                ] as CFDictionary)
+            context.drawPDFPage(page)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return bytes as Data
+    }
+
+    func render() throws -> Data {
+        guard let pdf = PDFDocument(data: source), Data(SHA256.hash(data: source)) == draft.digest
+        else { throw CopyError.invalidOutput }
+        try Form.supported(pdf)
+        try Form.apply(draft.answers, to: pdf)
+        guard
+            let bytes = pdf.dataRepresentation(options: [
+                PDFDocumentWriteOption.burnInAnnotationsOption: kind == .flat
+            ])
+        else { throw CopyError.invalidOutput }
+        let result = kind == .editable ? try PDFKitOutput.completeFontLengths(bytes) : try flatten(bytes)
+        guard let copy = PDFDocument(data: result), copy.pageCount == pdf.pageCount, !copy.isEncrypted,
+            let provider = CGDataProvider(data: result as CFData),
+            let independent = CGPDFDocument(provider),
+            independent.numberOfPages == pdf.pageCount
+        else { throw CopyError.invalidOutput }
+        for index in 0..<pdf.pageCount {
+            guard let page = copy.page(at: index), let original = pdf.page(at: index),
+                let check = independent.page(at: index + 1),
+                page.bounds(for: .mediaBox) == original.bounds(for: .mediaBox),
+                page.bounds(for: .cropBox) == original.bounds(for: .cropBox),
+                page.rotation == original.rotation
+            else { throw CopyError.invalidOutput }
+            if kind == .flat {
+                func checkText(_ value: String, in bounds: CGRect) throws {
+                    let expected = value.filter { !$0.isWhitespace }
+                    if expected.isEmpty { return }
+                    let actual = page.selection(for: bounds.insetBy(dx: -1, dy: -1))?.string ?? ""
+                    guard actual.filter({ !$0.isWhitespace }).contains(expected) else {
+                        throw CopyError.invalidOutput
+                    }
+                }
+                for widget in original.annotations where widget.type == "Widget" {
+                    if let name = widget.fieldName, let value = draft.answers.fields[name] {
+                        try checkText(value, in: widget.bounds)
+                    }
+                }
+                for item in draft.answers.overlays where item.page == index {
+                    try checkText(item.text, in: item.bounds)
+                }
+                var annotations: CGPDFArrayRef?
+                guard page.annotations.isEmpty, let dict = check.dictionary,
+                    !CGPDFDictionaryGetArray(dict, "Annots", &annotations)
+                        || annotations.map(CGPDFArrayGetCount) == 0
+                else { throw CopyError.invalidOutput }
+            } else {
+                guard page.annotations.count == original.annotations.count else {
+                    throw CopyError.invalidOutput
+                }
+                for item in draft.answers.overlays where item.page == index {
+                    guard
+                        page.annotations.contains(where: {
+                            $0.type == "FreeText" && $0.contents == item.text && $0.hasAppearanceStream
+                        })
+                    else { throw CopyError.invalidOutput }
+                }
+            }
+        }
+        if kind == .editable {
+            let fields = Form.widgets(copy)
+            for (name, value) in draft.answers.fields {
+                let group = fields.filter { $0.fieldName == name }
+                guard !group.isEmpty,
+                    group.allSatisfy({ ($0.widgetStringValue ?? "") == value && $0.hasAppearanceStream })
+                else { throw CopyError.invalidOutput }
+            }
+        } else if let catalog = independent.catalog {
+            var form: CGPDFDictionaryRef?
+            var fields: CGPDFArrayRef?
+            if CGPDFDictionaryGetDictionary(catalog, "AcroForm", &form), let form,
+                CGPDFDictionaryGetArray(form, "Fields", &fields), let fields, CGPDFArrayGetCount(fields) > 0
+            {
+                throw CopyError.invalidOutput
+            }
+        }
+        return result
+    }
+
+    func write(to url: URL, original: URL) throws {
+        guard url.isFileURL,
+            url.resolvingSymlinksInPath().standardizedFileURL
+                != original.resolvingSymlinksInPath().standardizedFileURL,
+            !FileManager.default.fileExists(atPath: url.path)
+        else { throw CopyError.destination }
+        func currentDigest() throws -> Data? {
+            guard FileManager.default.fileExists(atPath: original.path) else { return nil }
+            return try Data(SHA256.hash(data: Data(contentsOf: original, options: .mappedIfSafe)))
+        }
+        let before = try currentDigest()
+        let bytes = try render()
+        let manager = FileManager.default
+        let folder = try manager.url(
+            for: .itemReplacementDirectory, in: .userDomainMask,
+            appropriateFor: url, create: true)
+        defer { try? manager.removeItem(at: folder) }
+        let temporary = folder.appendingPathComponent("copy.pdf")
+        try bytes.write(to: temporary, options: .withoutOverwriting)
+        guard try currentDigest() == before
+        else { throw CopyError.changed }
+        guard renamex_np(temporary.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+}

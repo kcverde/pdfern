@@ -11,6 +11,9 @@ struct ReaderScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             controls
+            if let editor = reader.editor, editor.showing || editor.hasDraft {
+                EditBar(editor: editor)
+            }
             Divider()
             HStack(spacing: 0) {
                 if let panel = reader.panel {
@@ -99,6 +102,11 @@ struct ReaderScreen: View {
             }
             .menuStyle(.borderlessButton).frame(width: 36).accessibilityLabel("Page layout").help("Page layout")
             tool("Find (⌘F)", "magnifyingglass", active: reader.panel == .search, action: reader.showSearch)
+            if let editor = reader.editor {
+                EditTools(editor: editor)
+            } else {
+                Text("Read Only").font(.caption).foregroundStyle(.secondary)
+            }
         }.padding(.horizontal, 14).frame(height: 46)
     }
 }
