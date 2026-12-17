@@ -14,6 +14,7 @@ struct AssistantPanel: View {
             }.padding(16)
             Divider()
             switch editor.inspector {
+            case .markup: MarkupPanel(editor: editor)
             case .setup: ProfileChooser(editor: editor)
             case .review: ReviewPanel(editor: editor)
             case .learn: ProfileUpdates(editor: editor)
@@ -27,6 +28,7 @@ struct AssistantPanel: View {
 
     private var title: String {
         switch editor.inspector {
+        case .markup: "Markup"
         case .setup: "Autofill"
         case .review: "Review answers"
         case .learn: "Profile updates"

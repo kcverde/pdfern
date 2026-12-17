@@ -5,18 +5,22 @@ struct ReaderScreen: View {
     @Bindable var reader: Reader
     let recents: () -> Void
     let choose: () -> Void
+    var workspace: ReadingWindow? = nil
     @State private var number = ""
     @FocusState private var editingPage: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            controls
+            ViewThatFits(in: .horizontal) {
+                controls
+                controls.labelStyle(.iconOnly)
+            }
             if let editor = reader.editor, editor.showing || editor.hasDraft {
                 EditBar(editor: editor)
             }
             Divider()
             HStack(spacing: 0) {
-                if let panel = reader.panel, reader.editor?.inspector == nil {
+                if let panel = reader.panel, panel != .ask, reader.editor?.inspector == nil {
                     if panel == .pages {
                         Thumbnails(view: reader.view).frame(width: 174)
                     } else if panel == .scan, let scans = reader.scans {
@@ -26,14 +30,26 @@ struct ReaderScreen: View {
                     }
                     Divider()
                 }
-                PageCanvas(view: reader.view)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .layoutPriority(-1)
-                if let editor = reader.editor, editor.inspector != nil {
+                Group {
+                    if let workspace {
+                        SplitCanvas(workspace: workspace)
+                    } else {
+                        PageCanvas(view: reader.view)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(-1)
+                if reader.panel == .ask {
                     Divider()
-                    AssistantPanel(editor: editor).frame(width: 310)
+                    AskPanel(reader: reader).id(ObjectIdentifier(reader)).frame(width: 320)
+                } else if let editor = reader.editor, editor.inspector != nil {
+                    Divider()
+                    AssistantPanel(editor: editor).id(ObjectIdentifier(editor)).frame(width: 310)
                 }
             }
+        }
+        .sheet(item: $reader.book) { session in BookPanel(session: session) }
+        .onChange(of: ObjectIdentifier(reader)) {
+            number = String(reader.pageNumber)
+            editingPage = false
         }
         .onChange(of: reader.editor?.vault.profiles) { reader.editor?.profileDidChange() }
         .onChange(of: reader.panel) { if reader.panel != nil { reader.editor?.inspector = nil } }
@@ -121,6 +137,26 @@ struct ReaderScreen: View {
                     "Recognized Text and Fields (⌘2)", "text.viewfinder", active: reader.panel == .scan,
                     action: reader.toggleScan)
             }
+            Menu {
+                if let editor = reader.editor {
+                    Button("Markup…", systemImage: "pencil.tip") { editor.openInspector(.markup) }
+                    Button("Organize & Export…", systemImage: "rectangle.grid.2x2") {
+                        reader.organize(beside: workspace?.available.first { $0 !== reader })
+                    }
+                }
+                Button("Ask PDF…", systemImage: "text.bubble", action: reader.ask)
+                    .disabled(reader.document.isEncrypted || !reader.document.allowsCopying)
+                if let workspace {
+                    Button(
+                        workspace.secondary == nil ? "Open Beside…" : "Separate Windows",
+                        systemImage: "rectangle.split.2x1"
+                    ) {
+                        if workspace.secondary == nil { workspace.split?() } else { workspace.separate?() }
+                    }
+                }
+            } label: {
+                Label("Tools", systemImage: "wrench.and.screwdriver")
+            }.fixedSize()
             if let editor = reader.editor {
                 EditTools(editor: editor)
             } else {
@@ -130,7 +166,7 @@ struct ReaderScreen: View {
     }
 }
 
-private struct PageCanvas: NSViewRepresentable {
+struct PageCanvas: NSViewRepresentable {
     let view: PDFView
     func makeNSView(context: Context) -> PDFView { view }
     func updateNSView(_ nsView: PDFView, context: Context) {}

@@ -108,9 +108,18 @@ final class Editor {
         try prepare(bytes)
     }
 
-    enum Inspector { case setup, review, sign, learn }
+    enum Inspector { case setup, review, sign, learn, markup }
+    var markTool = PageMark.Tool.highlight
+    var markInk = PageMark.Ink.yellow
+    var markWidth: CGFloat = 2
+    var markText = ""
+    private var markID: UUID?
+    private var drawingPoints: [CGPoint] = []
+    private var drawing: PDFAnnotation?
+    private var renderedMarks: [PDFAnnotation] = []
     var inspector: Inspector? {
         didSet {
+            if oldValue == .markup { clearDrawing() }
             if oldValue == .sign && inspector != .sign { clearMarkPreview() }
             if oldValue == .review && inspector != .review { clearIndicator() }
         }
@@ -198,6 +207,10 @@ final class Editor {
 
     // A drag previews the outline only. Commit one undo step on mouse-up.
     func dragField(page: PDFPage, from start: CGPoint, to point: CGPoint, end: Bool) {
+        if inspector == .markup {
+            dragMark(page, start, point, end)
+            return
+        }
         guard showing, preview == nil, case .text(let id) = target, chosen == id,
             let pdf = view.document, let scan = scans?.pages[pdf.index(for: page)]
         else { return }
@@ -385,6 +398,7 @@ final class Editor {
     func click(page: PDFPage, at point: CGPoint) -> Bool {
         guard let document = view.document else { return false }
         let index = document.index(for: page)
+        if inspector == .markup { return startMark(page, index, point) }
         if inspector == .sign, var mark = pendingMark {
             mark.page = index
             mark.bounds.origin = CGPoint(x: point.x, y: point.y)
@@ -620,6 +634,7 @@ final class Editor {
     }
 
     func undo(redo: Bool = false) {
+        if inspector == .markup { clearDrawing() }
         finish()
         guard var current = draft else { return }
         if redo {
@@ -689,6 +704,20 @@ final class Editor {
             annotations[item.id] = annotation
             pdf.page(at: item.page)?.addAnnotation(annotation)
             changed.insert(item.page)
+        }
+        for mark in renderedMarks {
+            if let page = mark.page {
+                changed.insert(pdf.index(for: page))
+                page.removeAnnotation(mark)
+            }
+        }
+        renderedMarks = []
+        for mark in answers.marks ?? [] where mark.tool != .select {
+            let annotation = mark.annotation()
+            if mark.tool.needsText { annotation.isReadOnly = true }
+            pdf.page(at: mark.page)?.addAnnotation(annotation)
+            renderedMarks.append(annotation)
+            changed.insert(mark.page)
         }
         for annotation in signedAnnotations {
             if let page = annotation.page {
@@ -826,7 +855,7 @@ extension Editor {
     func openInspector(_ panel: Inspector) {
         do {
             try begin()
-            if panel != .sign { try vault.load() }
+            if panel == .setup || panel == .review || panel == .learn { try vault.load() }
             finish()
             leaveFieldTools()
             showing = false
@@ -1147,5 +1176,173 @@ extension Editor {
         draft?.signatureRemoved = false
         refresh()
         schedule()
+    }
+}
+
+extension Editor {
+    var marks: [PageMark] { draft?.answers.marks ?? [] }
+    var selectedMark: PageMark? { marks.first { $0.id == markID } }
+
+    func chooseMark(_ mark: PageMark) {
+        markTool = .select
+        markID = mark.id
+        markInk = mark.ink
+        markText = mark.text
+        markWidth = mark.width
+        if let page = view.document?.page(at: mark.page) {
+            indicate(page: mark.page, bounds: mark.bounds)
+            if !view.visiblePages.contains(page) { view.go(to: mark.bounds, on: page) }
+        }
+    }
+
+    func replaceMark(_ mark: PageMark) {
+        guard let page = view.document?.page(at: mark.page), mark.bounds.width >= 2, mark.bounds.height >= 2,
+            page.bounds(for: .cropBox).insetBy(dx: -0.001, dy: -0.001).contains(mark.bounds)
+        else {
+            message = "Keep the mark inside the page."
+            return
+        }
+        if mark.tool.needsText
+            && (mark.text.isEmpty
+                || !Form.fits(mark.text, in: mark.bounds, font: NSFont(name: "Helvetica", size: 12)))
+        {
+            message = CopyError.overflow.localizedDescription
+            return
+        }
+        var next = draft?.answers ?? Answers()
+        var list = marks
+        if let i = list.firstIndex(where: { $0.id == mark.id }) { list[i] = mark } else { list.append(mark) }
+        next.marks = list
+        commit(next)
+        chooseMark(mark)
+    }
+
+    func deleteMark(_ id: UUID) {
+        guard var next = draft?.answers else { return }
+        next.marks?.removeAll { $0.id == id }
+        clearDrawing()
+        commit(next)
+    }
+
+    func markSelection() {
+        guard markTool.usesSelection, let selection = view.currentSelection, let pdf = view.document else {
+            message = "Select text on a page first."
+            return
+        }
+        var next = draft?.answers ?? Answers()
+        var list = marks
+        for line in selection.selectionsByLine() {
+            for page in line.pages {
+                let rect = line.bounds(for: page).intersection(page.bounds(for: .cropBox))
+                if rect.width >= 2 && rect.height >= 2 {
+                    list.append(
+                        PageMark(page: pdf.index(for: page), tool: markTool, bounds: rect, ink: markInk))
+                }
+            }
+        }
+        guard list.count > marks.count else { return }
+        next.marks = list
+        view.clearSelection()
+        commit(next)
+        if let last = list.last { chooseMark(last) }
+    }
+
+    func clearDrawing() {
+        markID = nil
+        drawingPoints = []
+        if let drawing, let page = drawing.page {
+            page.removeAnnotation(drawing)
+            view.annotationsChanged(on: page)
+        }
+        drawing = nil
+        clearIndicator()
+    }
+
+    private func startMark(_ page: PDFPage, _ index: Int, _ point: CGPoint) -> Bool {
+        clearDrawing()
+        if markTool.usesSelection { return false }
+        if markTool == .select {
+            guard
+                let mark = marks.last(where: {
+                    $0.page == index && $0.bounds.insetBy(dx: -2, dy: -2).contains(point)
+                })
+            else { return false }
+            chooseMark(mark)
+        } else if markTool.needsText {
+            let crop = page.bounds(for: .cropBox)
+            let width = min(
+                crop.width,
+                max(
+                    100,
+                    (markText as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
+                        + 14))
+            let rect = CGRect(
+                x: max(crop.minX, min(point.x, crop.maxX - width)),
+                y: max(crop.minY, min(point.y - 10, crop.maxY - 22)), width: width, height: 22)
+            replaceMark(PageMark(page: index, tool: markTool, bounds: rect, ink: markInk, text: markText))
+            return true
+        }
+        drawingPoints = [point]
+        return true
+    }
+
+    private func dragMark(_ page: PDFPage, _ start: CGPoint, _ point: CGPoint, _ end: Bool) {
+        guard let pdf = view.document, !drawingPoints.isEmpty else { return }
+        let crop = page.bounds(for: .cropBox)
+        let p = CGPoint(x: min(max(point.x, crop.minX), crop.maxX), y: min(max(point.y, crop.minY), crop.maxY))
+        defer {
+            if end { drawingPoints = [] }
+            view.annotationsChanged(on: page)
+        }
+        if var mark = selectedMark, markTool == .select {
+            mark.bounds.origin.x = min(
+                max(mark.bounds.minX + p.x - start.x, crop.minX), crop.maxX - mark.bounds.width)
+            mark.bounds.origin.y = min(
+                max(mark.bounds.minY + p.y - start.y, crop.minY), crop.maxY - mark.bounds.height)
+            if end { replaceMark(mark) } else { indicator?.bounds = mark.bounds }
+            return
+        }
+        if let drawing {
+            page.removeAnnotation(drawing)
+            self.drawing = nil
+        }
+        drawingPoints.append(p)
+        guard
+            let mark = PageMark.drawn(
+                page: pdf.index(for: page), tool: markTool, ink: markInk, points: drawingPoints, crop: crop,
+                width: markWidth)
+        else { return }
+        if end {
+            replaceMark(mark)
+        } else {
+            let preview = mark.annotation()
+            page.addAnnotation(preview)
+            drawing = preview
+        }
+    }
+}
+
+extension Editor {
+    func continueUnsigned() {
+        guard draft?.signatureRemoved == true, draft?.signatures?.isEmpty != false else { return }
+        draft?.signatureRemoved = false
+        schedule()
+    }
+
+    func pageSource() throws -> Data {
+        guard !exporting, pendingMark == nil, draft?.signatures?.isEmpty != false else {
+            throw BookError.signed
+        }
+        guard review?.pending.isEmpty != false, !overflow, draft?.signatureRemoved != true else {
+            throw CopyError.incomplete
+        }
+        finish()
+        inspector = nil
+        let data = try source ?? Data(contentsOf: url)
+        guard let draft else {
+            guard try SourceStamp(url) == stamp else { throw CopyError.changed }
+            return data
+        }
+        return try ExportJob(source: data, draft: draft, kind: .editable).render()
     }
 }

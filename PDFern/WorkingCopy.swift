@@ -36,6 +36,7 @@ struct Answers: Codable, Equatable {
     var overlays: [OverlayText] = []
     var layouts: [Int: [BlankField]]?
     var review: Review?
+    var marks: [PageMark]?
 }
 
 struct SourceStamp: Codable, Equatable {
