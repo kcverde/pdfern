@@ -239,8 +239,23 @@ private struct ProfileSheet: View {
     }
 }
 
+private extension ColorScheme {
+    var reviewWarning: Color {
+        self == .dark
+            ? Color(red: 1, green: 202 / 255, blue: 121 / 255)
+            : Color(red: 153 / 255, green: 87 / 255, blue: 8 / 255)
+    }
+
+    var suggestedAnswer: Color {
+        self == .dark
+            ? Color(red: 166 / 255, green: 190 / 255, blue: 1)
+            : Color(red: 50 / 255, green: 91 / 255, blue: 203 / 255)
+    }
+}
+
 private struct ReviewPanel: View {
     @Bindable var editor: Editor
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         if let review = editor.review, let answers = editor.draft?.answers {
             VStack(alignment: .leading, spacing: 10) {
@@ -252,7 +267,7 @@ private struct ReviewPanel: View {
                 Text(review.engine ?? "Basic matching").font(.caption).foregroundStyle(.secondary)
                 if !editor.reviewIsCurrent && !review.pending.isEmpty {
                     Text("Profile changed. Refresh Autofill before using these sources.").foregroundStyle(
-                        .orange)
+                        scheme.reviewWarning)
                 }
                 let missing = review.items.filter { $0.state == .missing }.count
                 let confirmed = review.items.filter(\.confirmed).count
@@ -304,6 +319,8 @@ private struct AnswerRow: View {
     let item: ReviewItem
     let answer: String
     @State private var input = ""
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Button {
@@ -317,13 +334,13 @@ private struct AnswerRow: View {
                     Text(item.label).fontWeight(.medium)
                     Spacer()
                     Text(item.state.rawValue).font(.caption).foregroundStyle(
-                        item.state == .conflict ? Color.orange : .secondary)
+                        item.state == .conflict ? scheme.reviewWarning : .secondary)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
             if !answer.isEmpty {
-                Text(verbatim: answer).foregroundStyle(item.previewValue != nil ? Color.accentColor : .primary)
-                    .textSelection(
-                        .enabled)
+                Text(verbatim: answer)
+                    .foregroundStyle(item.previewValue != nil ? scheme.suggestedAnswer : .primary)
+                    .textSelection(.enabled)
             }
             if editor.selectedReviewID == item.id {
                 Text("Page \(item.page+1)" + (item.required ? " · Required" : "")).font(.caption)
@@ -353,7 +370,7 @@ private struct AnswerRow: View {
                         }
                         if item.attribute == .region && !fact.value.contains(where: \.isLetter) {
                             Text("Postal code only. Check whether a state is needed.").font(.caption)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(scheme.reviewWarning)
                         }
                         Text(fact.excerpt).textSelection(.enabled).font(.callout)
                         Button(item.chosen == fact.id ? "Selected · \(fact.value)" : "Use \(fact.value)") {
