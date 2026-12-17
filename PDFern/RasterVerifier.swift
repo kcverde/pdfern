@@ -118,7 +118,9 @@ enum RasterVerifier {
     // Independently derive top-left pixel coordinates without the writer's drawing transform.
     private static func verifyMask(_ rect: CGRect, _ p: RasterProof, _ pixels: Data) throws {
         let c = p.crop
-        guard c.contains(rect), !rect.isEmpty else { throw CopyError.invalidOutput }
+        guard rect.size.width > 0, rect.size.height > 0, rect.intersects(c),
+            c.insetBy(dx: -0.001, dy: -0.001).contains(rect)
+        else { throw CopyError.invalidOutput }
         let r = rect.insetBy(dx: -2, dy: -2).intersection(c)
         let x = (r.minX - c.minX) / c.width
         let y = (r.minY - c.minY) / c.height

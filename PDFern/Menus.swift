@@ -124,9 +124,12 @@ extension Application: NSMenuItemValidation {
         guard item.action == #selector(runCommand(_:)) else { return true }
         guard let reader = active, let command = Command(rawValue: item.title) else { return false }
         switch command {
-        case .redact: return reader.editor != nil && reader.document.allowsCopying
+        case .redact:
+            return reader.editor != nil && reader.document.allowsCopying && reader.document.allowsPrinting
         case .autofill, .markup, .organize: return reader.editor?.hasRedactions == false
-        case .ask: return reader.editor?.hasRedactions != true && !reader.document.isEncrypted && reader.document.allowsCopying
+        case .ask:
+            return reader.editor?.hasRedactions != true && !reader.document.isEncrypted
+                && reader.document.allowsCopying
         case .compare: return current?.secondary == nil
         case .separate: return current?.secondary != nil
         case .scan: return reader.scans != nil

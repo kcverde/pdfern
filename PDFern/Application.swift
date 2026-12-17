@@ -3,6 +3,27 @@ import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+// Block the window print action as well as a print shortcut routed to a nested PDFKit responder.
+private final class ReaderWindow: NSWindow {
+    weak var workspace: ReadingWindow?
+    private var blocked: Bool { workspace?.available.contains { $0.editor?.hasRedactions == true } == true }
+
+    override func printWindow(_ sender: Any?) {
+        guard !blocked else { return }
+        super.printWindow(sender)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "p",
+            blocked
+        {
+            NSSound.beep()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 @main @MainActor
 final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func main() {
@@ -48,7 +69,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeWindow(title: String) -> NSWindow {
-        let window = NSWindow(
+        let window = ReaderWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered, defer: true)
@@ -169,6 +190,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func install(_ reader: Reader, in window: NSWindow) {
         let workspace = ReadingWindow(reader)
         windows[window] = workspace
+        (window as? ReaderWindow)?.workspace = workspace
         workspace.changed = { [weak window] active in
             window?.title = active.url.lastPathComponent
             window?.representedURL = active.url
@@ -285,10 +307,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if editor.flush() { return true }
         let alert = NSAlert()
         alert.messageText = "The working copy couldn’t be saved"
-        alert.informativeText = "Keep this window open to retry or export a separate PDF."
+        alert.informativeText =
+            editor.hasRedactions
+            ? "Keep this window open to retry saving the pending regions. Ordinary export is disabled."
+            : "Keep this window open to retry or export a separate PDF."
         alert.addButton(withTitle: "Keep Open")
         alert.addButton(withTitle: "Retry")
-        alert.addButton(withTitle: "Export Copy…")
+        alert.addButton(withTitle: "Export Copy…").isEnabled = !editor.hasRedactions
         let discard = alert.addButton(withTitle: "Close Without Saving")
         discard.hasDestructiveAction = true
         switch alert.runModal() {

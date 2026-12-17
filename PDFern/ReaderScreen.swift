@@ -143,7 +143,7 @@ struct ReaderScreen: View {
             Menu {
                 if let editor = reader.editor {
                     Button("Redact…", systemImage: "rectangle.dashed") { editor.openInspector(.redact) }
-                        .disabled(!reader.document.allowsCopying)
+                        .disabled(!reader.document.allowsCopying || !reader.document.allowsPrinting)
                     Button("Markup…", systemImage: "pencil.tip") { editor.openInspector(.markup) }
                         .disabled(editor.hasRedactions)
                     Button("Organize & Export…", systemImage: "rectangle.grid.2x2") {
@@ -151,7 +151,9 @@ struct ReaderScreen: View {
                     }.disabled(editor.hasRedactions)
                 }
                 Button("Ask PDF…", systemImage: "text.bubble", action: reader.ask)
-                    .disabled(reader.editor?.hasRedactions == true || reader.document.isEncrypted || !reader.document.allowsCopying)
+                    .disabled(
+                        reader.editor?.hasRedactions == true || reader.document.isEncrypted
+                            || !reader.document.allowsCopying)
                 if let workspace {
                     Button(
                         workspace.secondary == nil ? "Open Beside…" : "Separate Windows",

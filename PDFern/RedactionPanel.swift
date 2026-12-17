@@ -16,6 +16,9 @@ struct RedactionPanel: View {
             LazyVStack(alignment: .leading, spacing: 12) {
                 Text("For synthetic testing only. Pending marks leave the original text readable.").font(
                     .callout)
+                #if !DEBUG && !REDACTION_EVALUATION
+                    Text("Preview only. This build cannot save a redacted copy.").bold()
+                #endif
                 Picker("Mark with", selection: $editor.drawingRegion) {
                     Text("Select text").tag(false)
                     Text("Draw box").tag(true)
@@ -26,8 +29,13 @@ struct RedactionPanel: View {
                     Button("Mark Selected Text", action: editor.redactSelection)
                 }
                 Button("Add Box at Page Center", action: addBox)
+                    .keyboardShortcut("k", modifiers: [.command])
+                    .help("Add a region without dragging (⌘K)")
                 Divider()
-                Text("\(editor.regions.count) pending regions").font(.headline)
+                Text(editor.pendingRegionLabel).font(.headline)
+                if editor.draft?.signatures?.isEmpty == false {
+                    Text("Adding a region will remove signature approval.").bold()
+                }
                 if editor.hasRedactions {
                     Text(
                         "Ordinary exports, printing and Ask are paused. Marks stay in the working copy after saving."
@@ -75,9 +83,6 @@ struct RedactionPanel: View {
                     "Check every result. OCR may miss text or mark an entire line. Hidden text can be misaligned."
                 )
                 .font(.callout)
-                if editor.scans?.ready != true {
-                    Text("OCR incomplete. Search again after recognition finishes.").bold().font(.callout)
-                }
                 if task != nil {
                     HStack {
                         ProgressView().controlSize(.small).accessibilityLabel(status)
@@ -91,9 +96,10 @@ struct RedactionPanel: View {
                         Text(hit.text).textSelection(.enabled)
                         if let first = hit.regions.first {
                             HStack {
-                                Button("Show") { editor.revealRegion(first) }
+                                Button("Show") { editor.revealRegion(first) }.accessibilityLabel(
+                                    "Show match on page \(hit.page+1)")
                                 Button("Mark") {
-                                    editor.replaceRegions(editor.regions + hit.regions)
+                                    guard editor.replaceRegions(editor.regions + hit.regions) else { return }
                                     editor.revealRegion(first)
                                     hits.removeAll { $0.id == hit.id }
                                 }
@@ -101,6 +107,14 @@ struct RedactionPanel: View {
                             }
                         } else {
                             Text("No visible bounds. Inspect this page manually.").bold()
+                            HStack {
+                                Button("Go to Page") {
+                                    if let page = editor.view.document?.page(at: hit.page) {
+                                        editor.view.go(to: page)
+                                    }
+                                }
+                                Button("Skip") { hits.removeAll { $0.id == hit.id } }
+                            }
                         }
                     }.accessibilityElement(children: .contain)
                     Divider()
@@ -114,14 +128,15 @@ struct RedactionPanel: View {
             Button("Remove All Regions", role: .destructive) { editor.replaceRegions([]) }
         }
         .sheet(item: $preview) { copy in
-            RedactionReview(copy: copy, editor: editor)
+            RedactionReview(copy: copy, editor: editor).id(copy.id)
         }
     }
 
     private func adjustment(_ item: RedactionRegion, _ label: String, _ key: WritableKeyPath<CGRect, CGFloat>)
         -> some View
     {
-        Stepper("\(label) · \(item.bounds[keyPath:key],specifier:"%.1f") pt") {
+        let visual = frame(item.page).map { item.bounds.applying($0.upright) } ?? item.bounds
+        return Stepper("\(label) · \(visual[keyPath:key],specifier:"%.1f") pt") {
             adjust(item, key, 2)
         } onDecrement: {
             adjust(item, key, -2)
@@ -131,20 +146,35 @@ struct RedactionPanel: View {
     private func adjust(_ item: RedactionRegion, _ key: WritableKeyPath<CGRect, CGFloat>, _ delta: CGFloat) {
         var items = editor.regions
         guard let i = items.firstIndex(where: { $0.id == item.id }) else { return }
-        var box = item.bounds
+        guard let frame = frame(item.page) else { return }
+        var box = item.bounds.applying(frame.upright)
         box[keyPath: key] += delta
-        guard box.size.width >= 1, box.size.height >= 1 else { return }
-        items[i].bounds = box
-        editor.replaceRegions(items)
+        box.size.width = min(max(1, box.width), frame.size.width)
+        box.size.height = min(max(1, box.height), frame.size.height)
+        box.origin.x = min(max(0, box.origin.x), frame.size.width - box.width)
+        box.origin.y = min(max(0, box.origin.y), frame.size.height - box.height)
+        items[i].bounds = box.applying(frame.upright.inverted())
+        if editor.replaceRegions(items) { editor.revealRegion(items[i]) }
+    }
+
+    private func frame(_ index: Int) -> (size: CGSize, upright: CGAffineTransform)? {
+        guard let page = editor.view.document?.page(at: index), let ref = page.pageRef else { return nil }
+        let crop = page.bounds(for: .cropBox)
+        let size = page.rotation % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
+        return (
+            size,
+            ref.getDrawingTransform(
+                .cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: false)
+        )
     }
 
     private func addBox() {
         let index = editor.currentPageIndex
-        guard let page = editor.view.document?.page(at: index) else { return }
-        let crop = page.bounds(for: .cropBox)
+        guard let frame = frame(index) else { return }
+        let crop = CGRect(origin: .zero, size: frame.size)
         let rect = CGRect(x: crop.midX - 72, y: crop.midY - 14, width: 144, height: 28).intersection(crop)
-        let box = RedactionRegion(page: index, bounds: rect)
-        editor.replaceRegions(editor.regions + [box])
+        let box = RedactionRegion(page: index, bounds: rect.applying(frame.upright.inverted()))
+        guard editor.replaceRegions(editor.regions + [box]) else { return }
         selected = box.id
         editor.revealRegion(box)
     }
@@ -182,29 +212,50 @@ struct RedactionPanel: View {
         guard task == nil else { return }
         let needle = query
         let page = ai ? editor.currentPageIndex : nil
-        let complete = editor.scans?.ready == true
+        let language = editor.scans?.language ?? .automatic
         hits = []
         announce(ai ? "Checking this page locally…" : "Searching all pages…")
         task = Task {
             defer { if !Task.isCancelled { task = nil } }
             do {
                 let snapshot = try editor.redactionSearch()
-                let worker = Task.detached { try snapshot.hits(query: ai ? "" : needle, on: page) }
-                var results = try await withTaskCancellationHandler {
-                    try await worker.value
-                } onCancel: {
-                    worker.cancel()
+                let result = try await snapshot.review(query: ai ? "" : needle, on: page, language: language) {
+                    page, count in
+                    await MainActor.run {
+                        if !Task.isCancelled { status = "Reading visible text · page \(page) of \(count)" }
+                    }
                 }
+                var results = result.hits
                 try Task.checkCancellation()
-                if ai, #available(macOS 26, *) { results = try await LocalRedactions.suggest(results) }
+                var coverage =
+                    result.missed.isEmpty
+                    ? "" : " OCR failed on pages \(result.missed.map(String.init).joined(separator:", "))."
+                if ai, #available(macOS 26, *) {
+                    status = "Checking local suggestions…"
+                    let chunks = LocalRedactions.chunks(results)
+                    if chunks.partial { coverage += " Only the first 128 text segments were checked." }
+                    results = try await LocalRedactions.suggest(chunks.rows)
+                }
                 try Task.checkCancellation()
                 guard ai || needle == query else { return }
                 hits = results
-                announce("\(hits.count) results found." + (complete ? "" : " OCR was incomplete."))
+                announce((hits.count == 1 ? "1 result found." : "\(hits.count) results found.") + coverage)
             } catch {
                 if !Task.isCancelled { announce("Couldn’t complete the search. Check all pages manually.") }
             }
         }
+    }
+}
+
+private actor ReviewRenderer {
+    private var pdf: PDFDocument?
+    func render(_ copy: RedactedPDF, page: Int) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        if pdf == nil { pdf = PDFDocument(data: copy.bytes) }
+        let proof = copy.proofs[page]
+        let image = pdf?.page(at: page)?.thumbnail(
+            of: CGSize(width: proof.width, height: proof.height), for: .mediaBox)
+        return image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 }
 
@@ -215,13 +266,25 @@ struct RedactionReview: View {
     @State private var page = 0
     @State private var reviewed = Set<Int>()
     @State private var zoom: CGFloat = 1
-    @State private var image: NSImage?
+    @State private var renderer = ReviewRenderer()
+    @State private var rendered: (page: Int, image: NSImage)?
+    @State private var failed = false
+    @State private var error: String?
+    @State private var saving = false
+    private var image: NSImage? { rendered?.page == page ? rendered?.image : nil }
+
+    private func regionCount(_ n: Int) -> String {
+        n == 1 ? "1 region" : "\(n) regions"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review the rebuilt copy").font(.title2.bold())
+            if editor.review?.pending.isEmpty == false || editor.draft?.signatureRemoved == true {
+                Text("This copy excludes unapproved suggestions and removed signatures.").bold()
+            }
             Text(
-                "All \(copy.proofs.count) pages · \(copy.regions.count) regions · \(ByteCountFormatter.string(fromByteCount:Int64(copy.bytes.count),countStyle:.file))"
+                "All \(copy.proofs.count) pages · \(regionCount(copy.regions.count)) · \(ByteCountFormatter.string(fromByteCount:Int64(copy.bytes.count),countStyle:.file))"
             )
             Text(
                 "Image only. Files may grow. Search, selectable text, forms and screen reader access to text are lost. Check for missed content and incorrect black boxes."
@@ -229,7 +292,7 @@ struct RedactionReview: View {
             HStack {
                 Button("Previous") { page -= 1 }.disabled(page == 0)
                 Text(
-                    "Page \(page+1) of \(copy.proofs.count) · \(copy.regions.filter { $0.page == page }.count) regions"
+                    "Page \(page+1) of \(copy.proofs.count) · \(regionCount(copy.regions.filter { $0.page == page }.count))"
                 )
                 Button("Next") { page += 1 }.disabled(page + 1 == copy.proofs.count)
                 Spacer()
@@ -245,8 +308,10 @@ struct RedactionReview: View {
                         Image(nsImage: image).resizable().scaledToFit()
                             .frame(width: area.size.width * zoom, height: area.size.height * zoom)
                             .accessibilityLabel("Image preview, page \(page+1)")
-                    } else {
+                    } else if failed {
                         Text("Preview unavailable. Saving disabled.")
+                    } else {
+                        ProgressView("Rendering preview…")
                     }
                 }.id(page).background(.quaternary)
             }
@@ -259,15 +324,20 @@ struct RedactionReview: View {
                     })
             ).disabled(image == nil)
             Text("Evaluation only. Independent security review is pending. Use synthetic documents.").bold()
+            if let error { Text(error).foregroundStyle(.red) }
             HStack {
                 Button("Back to Marks") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 #if DEBUG || REDACTION_EVALUATION
                     Button("Approve & Save Test Copy…") {
-                        dismiss()
-                        Task { @MainActor in
-                            await Task.yield()
-                            editor.saveEvaluation(copy)
+                        guard !saving else { return }
+                        saving = true
+                        error = nil
+                        Task {
+                            defer { saving = false }
+                            do {
+                                if try await editor.saveEvaluation(copy) { dismiss() }
+                            } catch { self.error = error.localizedDescription }
                         }
                     }.disabled(
                         reviewed.count != copy.proofs.count || image == nil || !editor.approvedCopy(copy))
@@ -276,10 +346,19 @@ struct RedactionReview: View {
                 #endif
             }
         }.padding(20).frame(minWidth: 610, idealWidth: 760, minHeight: 520, idealHeight: 720)
-            .onChange(of: page, initial: true) {
-                let proof = copy.proofs[page]
-                image = PDFDocument(data: copy.bytes)?.page(at: page)?.thumbnail(
-                    of: CGSize(width: proof.width, height: proof.height), for: .mediaBox)
+            .disabled(saving)
+            .interactiveDismissDisabled(saving)
+            .task(id: page) {
+                let index = page
+                failed = false
+                rendered = nil
+                let pixels = await renderer.render(copy, page: index)
+                guard !Task.isCancelled, index == page else { return }
+                if let pixels {
+                    rendered = (index, NSImage(cgImage: pixels, size: .zero))
+                } else {
+                    failed = true
+                }
             }
     }
 }

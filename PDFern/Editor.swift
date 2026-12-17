@@ -164,6 +164,9 @@ final class Editor {
             if oldValue == .redact { drawingRegion = false }
             if oldValue == .sign && inspector != .sign { clearMarkPreview() }
             if oldValue == .review && inspector != .review { clearIndicator() }
+            if review != nil && (oldValue == .redact || inspector == .redact) && oldValue != inspector {
+                refresh()
+            }
         }
     }
     var vault = ProfileVault.shared
@@ -714,7 +717,7 @@ final class Editor {
         guard let pdf = view.document else { return }
         var answers = draft?.answers ?? Answers()
         var proposedIDs = Set<String>()
-        if reviewIsCurrent, let ready = answers.review?.items {
+        if !hasRedactions, inspector != .redact, reviewIsCurrent, let ready = answers.review?.items {
             for item in ready where item.value(in: answers).isEmpty {
                 if let value = item.previewValue, fits(value, item) {
                     proposedIDs.insert(item.id)
@@ -936,7 +939,11 @@ extension Editor {
         do {
             guard panel == .redact || !hasRedactions else { throw CopyError.pendingRedactions }
             try begin(allowRotation: panel == .redact)
-            if panel == .redact && view.document?.allowsCopying != true { throw CopyError.protected }
+            if panel == .redact
+                && (view.document?.allowsCopying != true || view.document?.allowsPrinting != true)
+            {
+                throw CopyError.protected
+            }
             if panel == .setup || panel == .review || panel == .learn { try vault.load() }
             finish()
             leaveFieldTools()
@@ -1624,6 +1631,9 @@ extension Editor {
 
 extension Editor {
     var regions: [RedactionRegion] { draft?.answers.redactions ?? [] }
+    var pendingRegionLabel: String {
+        regions.count == 1 ? "1 pending region" : "\(regions.count) pending regions"
+    }
     var hasRedactions: Bool { draft?.answers.hasRedactions == true }
     var currentPageIndex: Int {
         guard let pdf = view.document, let page = view.currentPage else { return 0 }
@@ -1655,19 +1665,23 @@ extension Editor {
         }
     }
 
-    func replaceRegions(_ items: [RedactionRegion]) {
-        guard inspector == .redact, !exporting, let pdf = view.document else { return }
-        for item in items {
-            guard let page = pdf.page(at: item.page), !item.bounds.isEmpty,
-                page.bounds(for: .cropBox).contains(item.bounds)
+    @discardableResult func replaceRegions(_ items: [RedactionRegion]) -> Bool {
+        guard inspector == .redact, !exporting, let pdf = view.document else { return false }
+        var items = items
+        for index in items.indices {
+            guard let page = pdf.page(at: items[index].page),
+                let clipped = items[index].clipped(to: page.bounds(for: .cropBox))
             else {
                 message = "Keep the region inside the page."
-                return
+                return false
             }
+            items[index].bounds = clipped
         }
+        clearIndicator()
         var next = draft?.answers ?? Answers()
         next.redactions = items.isEmpty ? nil : items
         commit(next)
+        return regions == items
     }
 
     func redactSelection() {
@@ -1680,8 +1694,7 @@ extension Editor {
             message = "Draw a region over this area instead."
             return
         }
-        replaceRegions(regions + areas)
-        view.clearSelection()
+        if replaceRegions(regions + areas) { view.clearSelection() }
     }
 
     func revealRegion(_ region: RedactionRegion) {
@@ -1692,7 +1705,7 @@ extension Editor {
 
     func redactionSearch() throws -> RedactionSearch {
         guard let source else { throw CopyError.unavailable }
-        return RedactionSearch(source: source, answers: draft?.answers ?? Answers(), scans: scans?.pages ?? [:])
+        return RedactionSearch(source: source, answers: draft?.answers ?? Answers(), scans: [:])
     }
 
     func prepareRedaction() async throws -> RedactedPDF {
@@ -1715,31 +1728,28 @@ extension Editor {
     }
 
     #if DEBUG || REDACTION_EVALUATION
-        func saveEvaluation(_ copy: RedactedPDF) {
+        func saveEvaluation(_ copy: RedactedPDF) async throws -> Bool {
             guard approvedCopy(copy) else {
-                message = "The draft changed. Preview it again."
-                return
+                throw CopyError.changed
             }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = "Evaluation Copy.pdf"
             panel.message =
                 "For synthetic testing only. The original and working copy will retain their contents."
-            guard panel.runModal() == .OK, let destination = panel.url, approvedCopy(copy) else { return }
+            guard panel.runModal() == .OK, let destination = panel.url else { return false }
+            guard approvedCopy(copy) else { throw CopyError.changed }
             exporting = true
             let original = url
-            Task {
-                defer { exporting = false }
-                do {
-                    try await Task.detached(priority: .userInitiated) {
-                        try PDFDestinationWriter.write(to: destination, original: original) {
-                            try RasterVerifier.check(copy)
-                            return copy.bytes
-                        }
-                    }.value
-                    NSWorkspace.shared.activateFileViewerSelecting([destination])
-                } catch { message = error.localizedDescription }
-            }
+            defer { exporting = false }
+            try await Task.detached(priority: .userInitiated) {
+                try PDFDestinationWriter.write(to: destination, original: original) {
+                    try RasterVerifier.check(copy)
+                    return copy.bytes
+                }
+            }.value
+            NSWorkspace.shared.activateFileViewerSelecting([destination])
+            return true
         }
     #endif
 }

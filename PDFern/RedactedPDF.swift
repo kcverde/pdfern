@@ -38,6 +38,14 @@ struct RedactedPDF: Identifiable {
                 guard let page = pdf.page(at: index), let ref = page.pageRef else {
                     throw CopyError.incompatible
                 }
+                var unit: CGPDFReal = 1
+                guard let dictionary = ref.dictionary else { throw CopyError.incompatible }
+                var value: CGPDFObjectRef?
+                if CGPDFDictionaryGetObject(dictionary, "UserUnit", &value) {
+                    guard CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit), unit == 1 else {
+                        throw CopyError.incompatible
+                    }
+                }
                 let crop = ref.getBoxRect(.cropBox).intersection(ref.getBoxRect(.mediaBox))
                 let rotation = (Int(ref.rotationAngle) % 360 + 360) % 360
                 guard rotation % 90 == 0, crop == page.bounds(for: .cropBox),
@@ -46,8 +54,8 @@ struct RedactedPDF: Identifiable {
                 else { throw CopyError.incompatible }
                 let size = rotation % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
                 let scale = min(3, 4096 / max(size.width, size.height))
-                let w = Int(ceil(size.width * scale))
-                let h = Int(ceil(size.height * scale))
+                let w = min(4096, Int(ceil(size.width * scale)))
+                let h = min(4096, Int(ceil(size.height * scale)))
                 guard
                     let surface = CGContext(
                         data: nil, width: w, height: h, bitsPerComponent: 8,
@@ -68,10 +76,10 @@ struct RedactedPDF: Identifiable {
                     .cropBox, rect: CGRect(origin: .zero, size: size),
                     rotate: 0, preserveAspectRatio: false)
                 for region in grouped[index] ?? [] {
-                    guard !region.bounds.isEmpty, crop.contains(region.bounds) else {
+                    guard let clipped = region.clipped(to: crop) else {
                         throw CopyError.invalidOutput
                     }
-                    let box = region.bounds.applying(upright).insetBy(dx: -2, dy: -2)
+                    let box = clipped.applying(upright).insetBy(dx: -2, dy: -2)
                     let left = max(0, Int(floor(box.minX * sx)) - 1)
                     let right = min(w, Int(ceil(box.maxX * sx)) + 1)
                     let top = max(0, h - Int(ceil(box.maxY * sy)) - 1)

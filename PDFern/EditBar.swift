@@ -53,7 +53,7 @@ struct EditBar: View {
                     .disabled(!editor.canRedo).labelStyle(.iconOnly).help("Redo edit")
                 if !editor.showing { Spacer() }
                 if editor.hasRedactions {
-                    Button("Review \(editor.regions.count) pending regions") { editor.openInspector(.redact) }
+                    Button("Review \(editor.pendingRegionLabel)") { editor.openInspector(.redact) }
                 } else if editor.review != nil {
                     Button("Review", systemImage: "checklist") { editor.openInspector(.review) }
                         .help("Review saved answers")

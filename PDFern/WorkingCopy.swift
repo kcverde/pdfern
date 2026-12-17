@@ -2,7 +2,8 @@ import CryptoKit
 import Foundation
 
 enum CopyError: LocalizedError {
-    case pendingRedactions, changed, protected, unavailable, incompatible, invalidOutput, destination, overflow, staleProfile,
+    case pendingRedactions, changed, protected, unavailable, incompatible, invalidOutput, destination, overflow,
+        staleProfile,
         invalidMark, noFields, incomplete
 
     var errorDescription: String? {
@@ -36,6 +37,15 @@ struct RedactionRegion: Codable, Equatable, Identifiable {
     var id = UUID()
     let page: Int
     var bounds: CGRect
+
+    func clipped(to crop: CGRect) -> CGRect? {
+        guard bounds.size.width > 0, bounds.size.height > 0,
+            [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].allSatisfy(\.isFinite),
+            crop.insetBy(dx: -0.001, dy: -0.001).contains(bounds)
+        else { return nil }
+        let clipped = bounds.intersection(crop)
+        return clipped.isEmpty ? nil : clipped
+    }
 }
 
 struct Answers: Codable, Equatable {
@@ -121,6 +131,27 @@ final class DraftStore: @unchecked Sendable {
         getKey = key
     }
 
+    // Older apps silently ignore unknown Answers keys. Wrap staged histories so an
+    // older reader cannot open and resave the draft with its export guard removed.
+    struct StagedHistory: Codable {
+        let staged: Draft
+    }
+
+    static func encodeState(_ draft: Draft) throws -> Data {
+        if draft.answers.hasRedactions || draft.undo.contains(where: \.hasRedactions)
+            || draft.redo.contains(where: \.hasRedactions)
+        {
+            return try JSONEncoder().encode(StagedHistory(staged: draft))
+        }
+        return try JSONEncoder().encode(draft)
+    }
+
+    private static func decodeState(_ data: Data) throws -> Draft {
+        let decoder = JSONDecoder()
+        if let history = try? decoder.decode(StagedHistory.self, from: data) { return history.staged }
+        return try decoder.decode(Draft.self, from: data)
+    }
+
     func restore() throws -> (Draft, Data)? {
         try queue.sync {
             guard FileManager.default.fileExists(atPath: state.path) else { return nil }
@@ -128,7 +159,7 @@ final class DraftStore: @unchecked Sendable {
             let data = try AES.GCM.open(
                 AES.GCM.SealedBox(combined: Data(contentsOf: state)),
                 using: key, authenticating: binding)
-            let draft = try JSONDecoder().decode(Draft.self, from: data)
+            let draft = try Self.decodeState(data)
             let source = try AES.GCM.open(
                 AES.GCM.SealedBox(combined: Data(contentsOf: original)),
                 using: key, authenticating: binding + Data(draft.id.uuidString.utf8))
@@ -151,7 +182,7 @@ final class DraftStore: @unchecked Sendable {
             let prior = try AES.GCM.open(
                 AES.GCM.SealedBox(combined: Data(contentsOf: state)),
                 using: key, authenticating: binding)
-            guard try JSONDecoder().decode(Draft.self, from: prior).id == draft.id,
+            guard try Self.decodeState(prior).id == draft.id,
                 manager.fileExists(atPath: original.path)
             else { throw CopyError.unavailable }
         }
@@ -162,7 +193,7 @@ final class DraftStore: @unchecked Sendable {
             guard let bytes = box.combined else { throw CopyError.unavailable }
             try bytes.write(to: original, options: .atomic)
         }
-        let box = try AES.GCM.seal(JSONEncoder().encode(draft), using: key, authenticating: binding)
+        let box = try AES.GCM.seal(Self.encodeState(draft), using: key, authenticating: binding)
         guard let bytes = box.combined else { throw CopyError.unavailable }
         try bytes.write(to: state, options: .atomic)
     }
