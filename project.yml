@@ -1,0 +1,49 @@
+name: PDFern
+options:
+  deploymentTarget:
+    macOS: '14.0'
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    CODE_SIGN_IDENTITY: '-'
+    CODE_SIGN_STYLE: Manual
+    ENABLE_HARDENED_RUNTIME: YES
+targets:
+  PDFern:
+    type: application
+    platform: macOS
+    sources:
+      - PDFern
+      - path: Design/PDFern.png
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kverde.PDFern
+        CODE_SIGN_ENTITLEMENTS: PDFern/PDFern.entitlements
+        INFOPLIST_FILE: PDFern/Info.plist
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+  PDFernTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - PDFernTests
+      - path: Reference/Northbank-Form.pdf
+        buildPhase: resources
+      - path: Reference/Northbank-Scan.pdf
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kverde.PDFernTests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: PDFern
+schemes:
+  PDFern:
+    build:
+      targets:
+        PDFern: all
+    test:
+      targets:
+        - PDFernTests

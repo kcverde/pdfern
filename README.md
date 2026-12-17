@@ -4,18 +4,33 @@
 
 A native PDF reader, editor and form assistant for Mac. Open a file immediately. Fill it from personal notes and reference documents, review uncertain answers, then save a separate copy.
 
-**Status** — design and feasibility. This repository contains an interactive prototype, specifications, design assets, two real PDF fixtures and two Swift experiments. The native app, provider connections and production redaction verifier have yet to be built.
+**Milestone 1 · Native reader** — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
-## Start here
+The reader is offline and read-only. PDFKit can recognize some scanned text on supported Macs. Dedicated OCR, editing, working copies, export and profile assistance are later milestones. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
-1. Read the [product specification](Docs/Product.md) and [design brief](Design/Style.md).
-2. Open the [interactive prototype](Reference/PDFern.html) locally. Click **Review 2 fields**, compare the addresses, enter a fictional plate and accept the answers. Approve a sample signature and preview export. For freeform input, click the profile and try “My plate is ABC 123.”
-3. Review the [engineering plan and measured limitations](Docs/Engineering.md) and [Gemini Neon review decisions](Docs/Review.md).
-4. Build the first native reader milestone using both [the interactive form](Reference/Northbank-Form.pdf) and [the image-only scan](Reference/Northbank-Scan.pdf). The goal is first-page display before OCR, responsive search and a quick return through Recents.
+## Build and install
 
-The prototype runs locally without a server or API key. It uses fictional profiles and simulated suggestions. It recognizes only email and plate edits in the sample notes. It does not open arbitrary PDFs, produce signatures or write completed documents. Reload to reset.
+Open [PDFern.xcodeproj](PDFern.xcodeproj) in Xcode and run the PDFern scheme, or use these commands from the repository root with full Xcode selected. The project targets macOS 14 or newer and uses the Swift 6.2 or newer compiler. No external runtime packages or API keys are needed.
 
-## Run locally
+```sh
+xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
+./Scripts/build-reader.sh
+open release/PDFern.dmg
+```
+
+Drag PDFern into Applications. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
+
+### Try the reader
+
+1. Open [the interactive form](Reference/Northbank-Form.pdf) and search for “address”. Check the three matches and jump between them. The eight fields should be read-only.
+2. Open [the image-only scan](Reference/Northbank-Scan.pdf). Verify that it displays independently of text recognition. Try Fit Page (⌘9) and Fit Width (⌘8).
+3. Quit and reopen PDFern. Reopen either tile, hide previews or clear the history. Clearing history leaves both sources in place.
+
+Recents stores up to 20 read-only security-scoped bookmarks in an encrypted file under the app’s Application Support folder. The key stays in the Mac keychain. A differently signed build may require renewed Keychain access. Page previews are generated in memory and skipped for encrypted files. If a bookmark is stale, locate the source again with Open PDF.
+
+See the [product roadmap](Docs/Product.md), [design brief](Design/Style.md), [engineering evidence](Docs/Engineering.md) and [review decisions](Docs/Review.md). Next is Milestone 2, editing on a separate working copy.
+
+## Prototype and experiments
 
 Open the design reference in your browser from the repository root.
 
