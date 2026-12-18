@@ -166,7 +166,7 @@ private struct ProfileChooser: View {
                         editor: editor, profile: profile, references: references, session: session, note: note,
                         processing: $processing
                     )
-                    .id(profile.id).disabled(busy)
+                    .disabled(busy)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
         }.sheet(item: $editing) { item in

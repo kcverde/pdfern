@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import LocalAuthentication
 import Observation
 import PDFKit
 import Security
@@ -104,6 +105,15 @@ enum Provider: String, CaseIterable {
             kSecAttrSynchronizable as String: false,
             kSecAttrAccount as String: rawValue,
         ]
+    }
+
+    var hasSavedKey: Bool {
+        guard cloud else { return false }
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        var query = keyQuery
+        query[kSecUseAuthenticationContext as String] = context
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
     func credential() throws -> String {

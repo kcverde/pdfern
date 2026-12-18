@@ -8,7 +8,18 @@ struct AutofillControls: View {
     let note: String
     @Binding var processing: Bool
     @Bindable private var cloud = CloudAccess.shared
-    @State private var provider: Provider = AutofillRequest.deviceAvailable ? .device : .excerpts
+    @State private var preferredProvider = AutofillSettings.preferredProvider()
+    @State private var expanded = false
+    @State private var savedKey = false
+
+    private var provider: Provider {
+        if preferredProvider.cloud && !cloud.enabled {
+            return AutofillRequest.deviceAvailable ? .device : .excerpts
+        }
+        if preferredProvider == .device && !AutofillRequest.deviceAvailable { return .excerpts }
+        return preferredProvider
+    }
+
     @State private var model = ""
     @State private var key = ""
     @State private var preview: Approval?
@@ -27,29 +38,30 @@ struct AutofillControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Divider()
-            Picker("Match with", selection: $provider) {
-                if AutofillRequest.deviceAvailable { Text("Apple Intelligence").tag(Provider.device) }
-                Text("Basic matching").tag(Provider.excerpts)
-                if cloud.enabled {
-                    ForEach(Provider.allCases.filter(\.cloud), id: \.self) { Text($0.rawValue).tag($0) }
+            if !provider.cloud {
+                HStack {
+                    Text(provider == .device ? "Apple Intelligence · On this Mac" : "Basic matching · Local rules")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(expanded ? "Done" : "Options") { expanded.toggle() }.controlSize(.small)
                 }
-            }.disabled(processing)
-            if provider == .device {
-                Label("Runs on this Mac", systemImage: "lock").foregroundStyle(.secondary)
-            } else if provider == .excerpts {
-                Text(
-                    AutofillRequest.deviceAvailable
-                        ? "Uses local rules only."
-                        : "Apple Intelligence is unavailable. Basic matching runs on this Mac without AI."
-                ).foregroundStyle(.secondary)
-            } else {
-                TextField("Model ID", text: $model).disabled(processing)
-                SecureField("API key or saved Ask key", text: $key).disabled(processing)
-                Text("Only the excerpts you approve will be sent. Provider charges and data policies apply.")
-                    .foregroundStyle(.secondary)
             }
-            Toggle("Allow cloud requests in this app", isOn: $cloud.enabled).toggleStyle(.switch).controlSize(
-                .small)
+            if expanded || provider.cloud {
+                Picker("Match with", selection: Binding(get: { provider }, set: { preferredProvider = $0 })) {
+                    if AutofillRequest.deviceAvailable { Text("Apple Intelligence").tag(Provider.device) }
+                    Text("Basic matching").tag(Provider.excerpts)
+                    if cloud.enabled {
+                        ForEach(Provider.allCases.filter(\.cloud), id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                }.disabled(processing)
+                Toggle("Allow cloud requests in this app", isOn: $cloud.enabled)
+                    .toggleStyle(.switch).controlSize(.small)
+                if provider.cloud {
+                    cloudOptions.disabled(processing)
+                } else if !AutofillRequest.deviceAvailable {
+                    Text("Apple Intelligence is unavailable on this Mac.").foregroundStyle(.secondary)
+                }
+            }
             if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
             if processing {
                 HStack {
@@ -68,10 +80,22 @@ struct AutofillControls: View {
         .font(.callout)
         .onChange(of: processing) { if processing { editor.announce("Matching form fields") } }
         .onChange(of: status) { if !status.isEmpty { editor.announce(status) } }
-        .onChange(of: provider) {
+        .onChange(of: cloud.enabled, initial: true) { wasEnabled, enabled in
+            guard !enabled, preferredProvider.cloud else { return }
+            if wasEnabled { expanded = true }
+            preferredProvider = provider
+        }
+        .onChange(of: preferredProvider) { AutofillSettings.saveProvider(preferredProvider) }
+        .onChange(of: provider, initial: true) {
             cancel()
             key = ""
-            model = ""
+            model = AutofillSettings.model(for: provider)
+            savedKey = provider.hasSavedKey
+            status = ""
+        }
+        .onChange(of: profile.id) {
+            cancel()
+            key = ""
             status = ""
         }
         .onChange(of: profile.revision) {
@@ -92,12 +116,6 @@ struct AutofillControls: View {
         }
         .onChange(of: editor.editVersion) { invalidateResult() }
         .onChange(of: editor.scans?.version) { invalidateResult() }
-        .onChange(of: cloud.enabled) {
-            if !cloud.enabled && provider.cloud {
-                cancel()
-                provider = AutofillRequest.deviceAvailable ? .device : .excerpts
-            }
-        }
         .onDisappear {
             cancel()
             key = ""
@@ -112,13 +130,40 @@ struct AutofillControls: View {
         }
     }
 
+    private var cloudOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Model ID", text: Binding(get: { model }, set: {
+                model = $0
+                AutofillSettings.saveModel($0, for: provider)
+            }))
+            SecureField(savedKey ? "API key override (optional)" : "API key", text: $key)
+            Text(savedKey ? "Saved key in Keychain" : "No saved key").foregroundStyle(.secondary)
+            HStack {
+                Button("Save in Keychain") { credentials(save: true) }.disabled(key.isEmpty)
+                Button("Forget") { credentials(save: false) }.disabled(!savedKey)
+            }.controlSize(.small)
+            Text("Only approved lines and field labels will be sent. Provider charges and data policies apply.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func credentials(save: Bool) {
+        do {
+            if save { try provider.saveKey(key) } else { try provider.forgetKey() }
+            key = ""
+            status = save ? "Key saved for \(provider.rawValue)." : "Saved key removed for \(provider.rawValue)."
+        } catch { status = error.localizedDescription }
+        savedKey = provider.hasSavedKey
+    }
+
     private func prepare() {
         status = ""
         do {
             let plan = try editor.prepareAutofill(
                 profile: profile, referenceIDs: references, session: session, note: note)
             if provider == .excerpts || plan.request.fields.isEmpty || plan.request.sources.isEmpty {
-                try editor.applyAutofill(plan, matches: [], included: [], engine: nil)
+                try editor.applyAutofill(
+                    plan.localResult(for: provider), matches: [], included: [], engine: nil)
                 return
             }
             if provider.cloud {
@@ -194,6 +239,82 @@ struct AutofillControls: View {
     }
 }
 
+enum AutofillSettings {
+    // New forms inherit the last choice without switching engines in other open windows.
+    static func preferredProvider(defaults: UserDefaults = .standard) -> Provider {
+        defaults.string(forKey: "autofill.provider").flatMap(Provider.init(rawValue:))
+            ?? (AutofillRequest.deviceAvailable ? .device : .excerpts)
+    }
+
+    static func saveProvider(_ provider: Provider, defaults: UserDefaults = .standard) {
+        defaults.set(provider.rawValue, forKey: "autofill.provider")
+    }
+
+    static func model(for provider: Provider, defaults: UserDefaults = .standard) -> String {
+        guard provider.cloud else { return "" }
+        return defaults.string(forKey: "autofill.model.\(provider.rawValue)") ?? ""
+    }
+
+    static func saveModel(_ model: String, for provider: Provider, defaults: UserDefaults = .standard) {
+        guard provider.cloud else { return }
+        defaults.set(model, forKey: "autofill.model.\(provider.rawValue)")
+    }
+}
+
+extension Editor.AutofillPlan {
+    func localResult(for provider: Provider) -> Self {
+        guard provider != .excerpts, request.fields.isEmpty || request.sources.isEmpty else { return self }
+        var result = review
+        result.engine = request.fields.isEmpty
+            ? "Basic matching · no AI-eligible fields" : "Basic matching · no source notes for AI"
+        return Self(
+            request: request, answers: answers, review: result, editVersion: editVersion,
+            partialScan: partialScan, scanVersion: scanVersion, documentID: documentID)
+    }
+}
+
+extension AutofillRequest.Source {
+    private var lineSeparator: Range<String.Index>? { label.range(of: " · line ", options: .backwards) }
+
+    var origin: String {
+        guard let lineSeparator else { return label }
+        return String(label[..<lineSeparator.lowerBound])
+    }
+
+    var lineNumber: Int? {
+        guard let lineSeparator else { return nil }
+        return Int(label[lineSeparator.upperBound...])
+    }
+}
+
+extension AutofillRequest {
+    struct SourceGroup: Identifiable {
+        let id: Int
+        let title: String
+        let temporary: Bool
+        var lines: [Source]
+        var ids: Set<Int> { Set(lines.map(\.id)) }
+    }
+
+    var sourceGroups: [SourceGroup] {
+        var groups: [SourceGroup] = []
+        for line in sources {
+            let origin = line.origin
+            // A line-number restart can also mark adjacent same-named, single-page files.
+            if let last = groups.indices.last, groups[last].title == origin,
+                groups[last].temporary == line.temporary,
+                let previous = groups[last].lines.last?.lineNumber, let number = line.lineNumber,
+                number > previous
+            {
+                groups[last].lines.append(line)
+            } else {
+                groups.append(SourceGroup(id: line.id, title: origin, temporary: line.temporary, lines: [line]))
+            }
+        }
+        return groups
+    }
+}
+
 private struct CloudPreview: View {
     let request: AutofillRequest
     let provider: Provider
@@ -202,6 +323,15 @@ private struct CloudPreview: View {
     @State private var included = Set<Int>()
     @State private var sent = false
     @Environment(\.dismiss) private var dismiss
+
+    private func selection(_ id: Int) -> Binding<Bool> {
+        Binding(
+            get: { included.contains(id) },
+            set: { selected in
+                if selected { included.insert(id) } else { included.remove(id) }
+            })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review Autofill request").font(.title2.bold())
@@ -212,20 +342,32 @@ private struct CloudPreview: View {
             if request.partial {
                 Text("Only part of this form or its sources fits the AI request.").foregroundStyle(.orange)
             }
+            HStack {
+                Text("\(included.count) of \(request.sources.count) lines selected")
+                Spacer()
+                Button("Select All") { included = request.allIDs }.disabled(included == request.allIDs)
+                Button("Clear") { included.removeAll() }.disabled(included.isEmpty)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(request.sources) { source in
-                        Toggle(
-                            isOn: Binding(
-                                get: { included.contains(source.id) },
-                                set: { value in
-                                    if value { included.insert(source.id) } else { included.remove(source.id) }
-                                })
-                        ) {
-                            VStack(alignment: .leading) {
-                                Text(verbatim: source.label).font(.caption).foregroundStyle(.secondary)
-                                Text(verbatim: source.text).fixedSize(horizontal: false, vertical: true)
+                    ForEach(request.sourceGroups) { group in
+                        Toggle(sources: group.lines.map { selection($0.id) }, isOn: \.self) {
+                            HStack(spacing: 6) {
+                                Text(verbatim: group.title).font(.headline)
+                                if group.temporary { Text("Session only").foregroundStyle(.secondary) }
+                                Text("\(included.intersection(group.ids).count) of \(group.lines.count)")
+                                    .foregroundStyle(.secondary)
                             }
+                        }
+                        ForEach(group.lines) { source in
+                            Toggle(isOn: selection(source.id)) {
+                                VStack(alignment: .leading) {
+                                    if let number = source.lineNumber {
+                                        Text("Line \(number)").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Text(verbatim: source.text).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }.padding(.leading, 20)
                         }
                     }
                     Divider()
@@ -245,7 +387,8 @@ private struct CloudPreview: View {
                     guard !sent, !included.isEmpty, CloudAccess.shared.enabled else { return }
                     sent = true
                     send(included)
-                }.disabled(sent || included.isEmpty || !CloudAccess.shared.enabled)
+                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .disabled(sent || included.isEmpty || !CloudAccess.shared.enabled)
             }
         }.padding(20).frame(width: 540, height: 540)
     }
