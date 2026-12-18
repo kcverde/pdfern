@@ -38,6 +38,77 @@ final class ProfileTests: XCTestCase {
             art: try .typed("Maya Chen"), page: 0, bounds: CGRect(x: 45, y: 85, width: 144, height: 36))
     }
 
+    func testAutofillSetupRetainsOnlySessionSelectionsUntilDiscard() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let removed = ReferenceFile(name: "Removed", pages: old.pages)
+        let added = ReferenceFile(name: "Added", pages: old.pages)
+        var person = try vault.save(Profile(name: "Maya", references: [old, removed]), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        editor.openAutofill()
+        XCTAssertEqual(editor.inspector, .setup)
+        XCTAssertNil(editor.review)
+        XCTAssertEqual(editor.autofillSetup.selectedProfileID, person.id)
+        XCTAssertEqual(editor.autofillSetup.selectedReferenceIDs, [old.id, removed.id])
+        editor.autofillSetup.selectedReferenceIDs.remove(old.id)
+        editor.autofillSetup.sessionFiles = [
+            ReferenceFile(name: "Temporary.pdf", pages: [.init(text: "City: Riverton", recognized: false)])
+        ]
+        editor.autofillSetup.oneOffNote = "My plate is XYZ 987."
+        editor.closeInspector()
+        person.references = [old, added]
+        person = try vault.save(person)
+        editor.openAutofill()
+        XCTAssertEqual(editor.autofillSetup.selectedReferenceIDs, [added.id])
+        XCTAssertEqual(editor.autofillSetup.sessionFiles.first?.name, "Temporary.pdf")
+        XCTAssertEqual(editor.autofillSetup.oneOffNote, "My plate is XYZ 987.")
+        XCTAssertNil(editor.draft)
+        let setup = editor.autofillSetup
+        try editor.propose(
+            profile: person, referenceIDs: setup.selectedReferenceIDs, session: setup.sessionFiles,
+            note: setup.oneOffNote)
+        let data = try JSONEncoder().encode(XCTUnwrap(editor.draft))
+        for privateText in ["Temporary.pdf", "Riverton", "XYZ 987"] {
+            XCTAssertNil(data.range(of: Data(privateText.utf8)))
+        }
+        try editor.discard()
+        XCTAssertNil(editor.autofillSetup.selectedProfileID)
+        XCTAssertTrue(editor.autofillSetup.selectedReferenceIDs.isEmpty)
+        XCTAssertTrue(editor.autofillSetup.sessionFiles.isEmpty)
+        XCTAssertTrue(editor.autofillSetup.oneOffNote.isEmpty)
+    }
+
+    func testAutofillRoutesToReviewAndRespectsExplicitProfile() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let person = try vault.save(Profile(name: "Maya", notes: notes), creating: true)
+        let other = try vault.save(Profile(name: "Other"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        editor.openAutofill()
+        XCTAssertNil(editor.autofillSetup.selectedProfileID)
+        try editor.propose(profile: person, referenceIDs: [])
+        editor.closeInspector()
+        editor.openAutofill()
+        XCTAssertEqual(editor.inspector, .review)
+        editor.openInspector(.setup)
+        XCTAssertEqual(editor.inspector, .setup)
+        XCTAssertEqual(editor.autofillSetup.selectedProfileID, person.id)
+        editor.autofillSetup.oneOffNote = "Private"
+        editor.autofillSetup.sessionFiles = [old]
+        editor.autofillSetup.select(other)
+        editor.openInspector(.setup)
+        XCTAssertEqual(editor.autofillSetup.selectedProfileID, other.id)
+        XCTAssertTrue(editor.autofillSetup.sessionFiles.isEmpty)
+        XCTAssertTrue(editor.autofillSetup.oneOffNote.isEmpty)
+        try vault.delete(other)
+        editor.openInspector(.setup)
+        XCTAssertEqual(editor.autofillSetup.selectedProfileID, person.id)
+    }
+
     func testReviewAndSignatureLifecycle() throws {
         let url = try fixture()
         let bytes = try Data(contentsOf: url)

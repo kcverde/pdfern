@@ -176,6 +176,27 @@ final class Editor {
         try prepare(bytes, allowRotation: allowRotation)
     }
 
+    // Document-session inputs only. Never include these in Draft or Answers.
+    struct AutofillSetup {
+        private(set) var selectedProfileID: UUID?
+        var selectedReferenceIDs = Set<UUID>()
+        private var knownReferenceIDs = Set<UUID>()
+        var sessionFiles: [ReferenceFile] = []
+        var oneOffNote = ""
+
+        mutating func select(_ profile: Profile?) {
+            if selectedProfileID != profile?.id {
+                self = AutofillSetup()
+                selectedProfileID = profile?.id
+            }
+            let ids = Set(profile?.references.map(\.id) ?? [])
+            selectedReferenceIDs.formIntersection(ids)
+            selectedReferenceIDs.formUnion(ids.subtracting(knownReferenceIDs))
+            knownReferenceIDs = ids
+        }
+    }
+    var autofillSetup = AutofillSetup()
+
     enum Inspector { case setup, review, sign, learn, markup, redact }
     var drawingRegion = false
     private var regionGuides: [PDFAnnotation] = []
@@ -926,6 +947,7 @@ final class Editor {
         }
         finish()
         inspector = nil
+        autofillSetup = AutofillSetup()
         draft = nil
         didSubmit = false
         dirty = false
@@ -974,6 +996,10 @@ extension Editor {
         return vault.profile(review.profileID)?.revision == review.revision
     }
 
+    func openAutofill() {
+        openInspector(review == nil ? .setup : .review)
+    }
+
     func openInspector(_ panel: Inspector) {
         do {
             guard panel == .redact || !hasRedactions else { throw CopyError.pendingRedactions }
@@ -988,6 +1014,12 @@ extension Editor {
             leaveFieldTools()
             showing = false
             clearGuides()
+            if panel == .setup {
+                let selected = vault.profile(autofillSetup.selectedProfileID)
+                    ?? vault.profile(review?.profileID)
+                    ?? (vault.profiles.count == 1 ? vault.profiles.first : nil)
+                autofillSetup.select(selected)
+            }
             inspector = panel
             if panel == .review { refresh() }
         } catch { message = error.localizedDescription }

@@ -99,7 +99,7 @@ struct EditTools: View {
             editor.toggle()
         }
         .help("Fill a text field or place text on a page (⇧⌘F)").disabled(editor.hasRedactions)
-        Button("Autofill") { editor.openInspector(.setup) }
+        Button("Autofill") { editor.openAutofill() }
             .accessibilityHint("Choose a profile to suggest answers. Command 7.")
             .fixedSize().help("Suggest answers from a profile (⌘7)").disabled(editor.hasRedactions)
         Button("Sign", systemImage: "signature") { editor.openInspector(.sign) }

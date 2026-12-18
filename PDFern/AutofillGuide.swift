@@ -32,6 +32,12 @@ struct AutofillGuide: View {
             } else {
                 Text("Suggestions cover supported empty fields. You choose which answers to keep.")
             }
+            if count == 0 && editor.scans?.running != true {
+                Button("Switch to Fill") {
+                    editor.inspector = nil
+                    if !editor.showing { editor.toggle() }
+                }
+            }
             if let editFields, let scans = editor.scans, scans.pages[scans.visible] != nil {
                 Button("Add or Adjust Fields…", systemImage: "slider.horizontal.3", action: editFields)
                     .help("Edit detected boxes on the current page")
