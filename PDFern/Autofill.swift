@@ -57,6 +57,8 @@ struct Evidence: Codable, Equatable, Identifiable {
     let temporary: Bool
     var model: String?
     var contextual: Bool?
+    var recognized: Bool?
+    var derived: Bool?
 }
 
 struct ReviewItem: Identifiable, Codable, Equatable {
@@ -75,6 +77,42 @@ struct ReviewItem: Identifiable, Codable, Equatable {
     var fromTemporary = false
     var dateFormat: String?
     var reviewOnly: Bool?
+    var inferredCaption: Bool?
+    var repeated: Bool?
+    var partialPostal: Bool?
+    var contextualMatch: Bool?
+
+    var conflictReason: String {
+        if manual { return "Check your manual edit before confirming." }
+        if attribute == .birth, candidates.contains(where: { first in
+            candidates.contains {
+                $0.source == first.source && $0.excerpt == first.excerpt && $0.value != first.value
+            }
+        }) { return "The day and month could be reversed. Choose the correct date." }
+        if Set(candidates.map { $0.value.lowercased() }).count > 1 {
+            return "The sources suggest different answers. Choose the value for this form."
+        }
+        if contextualMatch == true || candidates.contains(where: {
+            $0.contextual == true || ($0.model != nil && LocalFacts.needsContext($0.excerpt))
+        }) {
+            return "The source may describe another person or an earlier detail."
+        }
+        if partialPostal == true || (attribute == .region && candidates.first?.value.contains(where: \.isLetter) == false) {
+            return "Only a postal code was found. Check whether a state is needed."
+        }
+        if inferredCaption == true { return "The field was identified from its printed caption." }
+        if overlay != nil { return "Check the detected field and its position on the page." }
+        if repeated == true { return "This field appears more than once. Check which entry belongs here." }
+        if candidates.contains(where: { $0.model != nil }) { return "AI matched this value. Verify the source." }
+        if candidates.contains(where: { $0.recognized == true }) {
+            return "This value came from OCR. Compare it with the scanned page."
+        }
+        if candidates.contains(where: { $0.derived == true }) {
+            return "This answer was derived from other details. Check the original wording."
+        }
+        if attribute == .birth { return "Verify the date and its format against the source." }
+        return "Check the extracted value against the original text."
+    }
 
     var previewValue: String? {
         guard !confirmed, !skipped, !manual, reviewOnly != true, let first = candidates.first else {
@@ -132,18 +170,20 @@ struct Review: Equatable, Codable {
     let name: String
     var items: [ReviewItem]
     var engine: String?
+    var referenceIDs: Set<UUID>?
     var pending: [ReviewItem] { items.filter { !$0.confirmed && !$0.skipped } }
     var exceptions: [ReviewItem] { pending.filter { $0.state != .ready } }
     var ready: [ReviewItem] { pending.filter { $0.state == .ready } }
 
     // Only explicitly accepted answers may survive a session-only source.
-    enum CodingKeys: String, CodingKey { case profileID, revision, name, items, engine }
+    enum CodingKeys: String, CodingKey { case profileID, revision, name, items, engine, referenceIDs }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(profileID, forKey: .profileID)
         try c.encode(revision, forKey: .revision)
         try c.encode(name, forKey: .name)
         try c.encodeIfPresent(engine, forKey: .engine)
+        try c.encodeIfPresent(referenceIDs, forKey: .referenceIDs)
         let persistent = items.map { item in
             var saved = item
             if saved.candidates.contains(where: \.temporary) && !saved.confirmed {
@@ -223,7 +263,7 @@ enum LocalFacts {
                 let candidate = Evidence(
                     value: cleaned, source: "\(source) · line \(number+1)", excerpt: excerpt,
                     uncertain: uncertain || check || sensitiveContext, temporary: temporary,
-                    contextual: sensitiveContext)
+                    contextual: sensitiveContext, recognized: uncertain)
                 facts[key, default: []].append(candidate)
             }
             for (key, regex) in rules {
@@ -356,13 +396,28 @@ enum LocalFacts {
                     Evidence(
                         value: String(parts[index]), source: fact.source,
                         excerpt: fact.excerpt, uncertain: true, temporary: fact.temporary,
-                        contextual: fact.contextual))
+                        contextual: fact.contextual, recognized: fact.recognized, derived: true))
             }
         }
         derive(.given, from: .name, index: 0)
         derive(.family, from: .name, index: 1)
         derive(.state, from: .region, index: 0)
         derive(.postal, from: .region, index: 1)
+        if facts[.region] == nil, let states = facts[.state], let codes = facts[.postal],
+            let state = states.first, let code = codes.first,
+            states.allSatisfy({ $0.value.caseInsensitiveCompare(state.value) == .orderedSame }),
+            codes.allSatisfy({ $0.value == code.value })
+        {
+            let parts = states + codes
+            facts[.region] = [
+                Evidence(
+                    value: "\(state.value) \(code.value)", source: "\(state.source) + \(code.source)",
+                    excerpt: "\(state.excerpt) · \(code.excerpt)", uncertain: true,
+                    temporary: parts.contains(where: \.temporary),
+                    contextual: parts.contains { $0.contextual == true },
+                    recognized: parts.contains { $0.recognized == true }, derived: true)
+            ]
+        }
         return facts
     }
 }

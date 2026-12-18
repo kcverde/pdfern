@@ -33,6 +33,13 @@ final class Editor {
     enum Target: Hashable {
         case field(String)
         case text(UUID)
+
+        func matches(_ item: ReviewItem) -> Bool {
+            switch self {
+            case .field(let name): return item.overlay == nil && item.id == name
+            case .text(let id): return item.overlay == id
+            }
+        }
     }
 
     let url: URL
@@ -192,12 +199,16 @@ final class Editor {
             if oldValue == .markup || oldValue == .redact { clearDrawing() }
             if oldValue == .redact { drawingRegion = false }
             if oldValue == .sign && inspector != .sign { clearMarkPreview() }
-            if oldValue == .review && inspector != .review { clearIndicator() }
+            if oldValue == .review && inspector != .review {
+                learningConfirmation = nil
+                clearIndicator()
+            }
             if review != nil && (oldValue == .redact || inspector == .redact) && oldValue != inspector {
                 refresh()
             }
         }
     }
+    private(set) var learningConfirmation: String?
     var vault = ProfileVault.shared
     var selectedReviewID: String? {
         didSet { if oldValue != nil && selectedReviewID == nil && inspector == .review { clearIndicator() } }
@@ -589,6 +600,7 @@ final class Editor {
     }
 
     func select(_ selection: Target, reveal: Bool = false) {
+        confirmPendingEdit()
         showing = true
         placing = false
         baseline = draft?.answers ?? Answers()
@@ -667,17 +679,14 @@ final class Editor {
             next.overlays.removeAll { $0.id == id }
             if !input.isEmpty { next.overlays.append(item) }
         }
-        if let i = next.review?.items.firstIndex(where: { item in
-            switch target {
-            case .field(let name): return item.overlay == nil && item.id == name
-            case .text(let id): return item.overlay == id
-            }
-        }), let previous = baseline.review?.items[i],
+        if let i = next.review?.items.firstIndex(where: target.matches),
+            let previous = baseline.review?.items[i],
             input != previous.value(in: baseline) || (input.isEmpty && previous.previewValue != nil)
         {
             next.review?.items[i].manual = !input.isEmpty
             next.review?.items[i].fromTemporary =
-                previous.fromTemporary && previous.value(in: baseline) == input
+                (previous.fromTemporary && previous.value(in: baseline) == input)
+                || previous.candidates.contains { $0.value == input && $0.temporary }
             if input.isEmpty { next.review?.items[i].candidates = [] }
             next.review?.items[i].confirmed = false
             next.review?.items[i].skipped = false
@@ -704,7 +713,24 @@ final class Editor {
         schedule()
     }
 
+    // Keep confirmation in the same undo step as typing, including when moving between fields.
+    private func confirmPendingEdit() {
+        guard let baseline, var current = draft, let target,
+            let index = current.answers.review?.items.firstIndex(where: target.matches),
+            let item = current.answers.review?.items[index], item.manual
+        else { return }
+        let value = item.value(in: current.answers)
+        guard value != item.value(in: baseline),
+            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, fits(value, item)
+        else { return }
+        current.answers.review?.items[index].confirmed = true
+        draft = current
+        refresh()
+        schedule()
+    }
+
     func finish(cancel: Bool = false) {
+        if !cancel { confirmPendingEdit() }
         if cancel, let baseline, var current = draft, current.answers != baseline {
             current.answers = baseline
             _ = current.undo.popLast()
@@ -1009,6 +1035,11 @@ extension Editor {
         schedule()
     }
 
+    func refreshAutofill() throws {
+        guard let review, let profile = vault.profile(review.profileID) else { throw CopyError.staleProfile }
+        try propose(profile: profile, referenceIDs: review.referenceIDs ?? [])
+    }
+
     func propose(profile: Profile, referenceIDs: Set<UUID>, session: [ReferenceFile] = [], note: String = "")
         throws
     {
@@ -1053,7 +1084,10 @@ extension Editor {
                 page: field.page, bounds: field.bounds, overlay: nil,
                 required: group.contains(where: \.required))
             item.dateFormat = formats.first
-            if declared.isEmpty && attribute != nil { item.reviewOnly = true }
+            if declared.isEmpty && attribute != nil {
+                item.reviewOnly = true
+                item.inferredCaption = true
+            }
             items.append(item)
         }
         return items
@@ -1134,6 +1168,8 @@ extension Editor {
                 let repeated = (counts[key]?.count ?? 0) > 1
                 let partialPostal = key == .region && facts[key] == nil
                 let candidates = facts[partialPostal ? .postal : key] ?? []
+                items[i].repeated = repeated
+                items[i].partialPostal = partialPostal && !candidates.isEmpty
                 items[i].reviewOnly =
                     item.reviewOnly == true || repeated || partialPostal
                     || candidates.contains { $0.contextual == true }
@@ -1148,7 +1184,8 @@ extension Editor {
                             uncertain: fact.uncertain || item.reviewOnly == true || values.count > 1
                                 || partialPostal || repeated
                                 || item.overlay != nil || !fits(value, item),
-                            temporary: fact.temporary)
+                            temporary: fact.temporary, contextual: fact.contextual,
+                            recognized: fact.recognized, derived: fact.derived)
                     }
                 }
             }
@@ -1162,7 +1199,8 @@ extension Editor {
             }
         }
         let proposed = Review(
-            profileID: profile.id, revision: profile.revision, name: profile.name, items: items)
+            profileID: profile.id, revision: profile.revision, name: profile.name, items: items,
+            referenceIDs: referenceIDs.intersection(profile.references.map(\.id)))
         let request = AutofillRequest(
             items: items, profile: profile, referenceIDs: referenceIDs, session: session, note: note)
         return AutofillPlan(
@@ -1188,6 +1226,11 @@ extension Editor {
         var proposed = plan.review
         if let engine {
             plan.request.merge(matches, into: &proposed.items, including: included, engine: engine)
+            // A contextual match can set reviewOnly without adding a second candidate.
+            for i in proposed.items.indices where proposed.items[i].reviewOnly == true
+                && plan.review.items[i].reviewOnly != true {
+                proposed.items[i].contextualMatch = true
+            }
             let count = proposed.items.filter { $0.candidates.contains { $0.model != nil } }.count
             proposed.engine =
                 "\(engine) · \(count) fields matched by AI" + (plan.request.partial ? " · partial input" : "")
@@ -1196,6 +1239,7 @@ extension Editor {
             proposed.engine =
                 (proposed.engine ?? "Basic matching") + " · partial scan. Run again after recognition."
         }
+        learningConfirmation = nil
         next.review = proposed
         commit(next)
         inspector = .review
@@ -1227,7 +1271,7 @@ extension Editor {
         ].contains { compact.contains($0) }
     }
 
-    private func fits(_ value: String, _ item: ReviewItem) -> Bool {
+    func fits(_ value: String, _ item: ReviewItem) -> Bool {
         if item.overlay != nil {
             return Form.fits(value, in: item.bounds, font: NSFont(name: "Helvetica", size: 12))
         }
@@ -1260,6 +1304,21 @@ extension Editor {
         }
         next.review = review
         commit(next)
+        if let id = selectedReviewID, !review.pending.contains(where: { $0.id == id }) {
+            advanceReview(in: review)
+        }
+    }
+
+    private func advanceReview(in review: Review, at index: Int = 0) {
+        let exceptions = review.exceptions
+        let queue = exceptions.isEmpty ? review.ready : exceptions
+        if !queue.isEmpty {
+            let next = queue[index % queue.count]
+            locate(next)
+        } else {
+            selectedReviewID = nil
+            clearIndicator()
+        }
     }
 
     enum Resolution {
@@ -1271,6 +1330,10 @@ extension Editor {
         guard var next = draft?.answers, var review = next.review,
             let i = review.items.firstIndex(where: { $0.id == id })
         else { throw CopyError.incompatible }
+        // Removing a pending row moves its successor into the same queue position.
+        let exceptions = review.exceptions
+        let queue = exceptions.isEmpty ? review.ready : exceptions
+        let position = queue.firstIndex { $0.id == id } ?? 0
         var item = review.items[i]
         let temporaryValue = item.fromTemporary ? item.value(in: next) : nil
         let value: String
@@ -1302,8 +1365,7 @@ extension Editor {
         review.items[i] = item
         next.review = review
         commit(next)
-        clearIndicator()
-        selectedReviewID = nil
+        advanceReview(in: review, at: position)
     }
 
     var requiredBlanks: Int {
@@ -1351,9 +1413,11 @@ extension Editor {
         let chosen = learningItems.filter { ids.contains($0.id) }
         guard !chosen.isEmpty else { return }
         for item in chosen {
-            profile.notes += "\n\(item.label): \(item.value(in:answers))"
+            if !profile.notes.isEmpty && profile.notes.last?.isNewline != true { profile.notes += "\n" }
+            profile.notes += "\(item.label): \(item.value(in: answers))"
         }
         try vault.save(profile)
+        learningConfirmation = "Appended \(chosen.count) \(chosen.count == 1 ? "fact" : "facts") to \(profile.name)."
         inspector = .review
     }
 
