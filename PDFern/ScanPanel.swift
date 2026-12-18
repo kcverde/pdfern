@@ -15,6 +15,7 @@ struct ScanPanel: View {
             }
             if reader.returnToAutofill {
                 Button("Back to Autofill", systemImage: "chevron.backward", action: reader.backToAutofill)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Picker("Page tools", selection: $fields) {
                 Text("Text").tag(false)

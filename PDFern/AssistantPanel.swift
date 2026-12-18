@@ -158,12 +158,13 @@ private struct ProfileChooser: View {
                             ).lineLimit(2...5)
                         }.padding(.top, 8)
                     }.disabled(processing || busy)
-                    if !references.isEmpty || !session.isEmpty || !note.isEmpty {
-                        Text(
-                            "\(references.count + session.count) supporting files"
-                                + (note.isEmpty ? "" : " · one-off note included")
-                        )
-                        .font(.callout).foregroundStyle(.secondary)
+                    let count = references.count + session.count
+                    if count > 0 {
+                        let files = count == 1 ? "1 supporting file" : "\(count) supporting files"
+                        Text(note.isEmpty ? files : files + " · one-off note included")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if !note.isEmpty {
+                        Text("One-off note included").font(.callout).foregroundStyle(.secondary)
                     }
                     if editor.review != nil {
                         Text("Running Autofill again replaces previous automatic answers. Manual entries stay.")
@@ -198,28 +199,26 @@ private struct ProfileSheet: View {
     let creating: Bool
     let saved: (UUID?) -> Void
     @State private var busy = false
+    @State private var noteAttributes = Set<Attribute>()
     @State private var referenceAttributes = Set<Attribute>()
     @State private var deleting = false
     @State private var issue: String?
     @Environment(\.dismiss) private var dismiss
 
     private var recognition: String {
-        let notes = LocalFacts.extract(profile.notes, source: "Profile notes")
-        let matches = Attribute.allCases.filter { notes[$0] != nil || referenceAttributes.contains($0) }
+        let recognized = noteAttributes.union(referenceAttributes)
+        let matches = Attribute.allCases.filter { recognized.contains($0) }
         return matches.isEmpty
             ? "No structured facts recognized yet. Use “Label: value” lines or AI matching."
             : "Recognized locally: " + matches.map(\.rawValue).joined(separator: ", ")
     }
 
-    private nonisolated static func attributes(in files: [ReferenceFile]) async -> Set<Attribute> {
-        var result = Set<Attribute>()
-        for file in files {
-            for page in file.pages {
-                if Task.isCancelled { return [] }
-                result.formUnion(LocalFacts.extract(page.text, source: file.name).keys)
-            }
-        }
-        return result
+    private nonisolated static func attributes(notes: String = "", references: [ReferenceFile] = []) async
+        -> Set<Attribute>
+    {
+        let facts = LocalFacts.collect(
+            Profile(name: "", notes: notes), references: references, session: [], note: "")
+        return Set(facts.keys)
     }
 
     var body: some View {
@@ -235,8 +234,14 @@ private struct ProfileSheet: View {
                 .border(.quaternary)
             Text(recognition).font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                .task(id: profile.notes) {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    let attributes = await Self.attributes(notes: profile.notes)
+                    if !Task.isCancelled { noteAttributes = attributes }
+                }
                 .task(id: profile.references.map(\.id)) {
-                    let attributes = await Self.attributes(in: profile.references)
+                    let attributes = await Self.attributes(references: profile.references)
                     if !Task.isCancelled { referenceAttributes = attributes }
                 }
             Text("References").font(.headline).accessibilityAddTraits(.isHeader)
