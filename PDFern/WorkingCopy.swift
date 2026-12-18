@@ -99,9 +99,13 @@ struct Draft: Codable {
     var scale: CGFloat?
 
     init(stamp: SourceStamp, source: Data) {
+        self.init(stamp: stamp, digest: Data(SHA256.hash(data: source)))
+    }
+
+    init(stamp: SourceStamp, digest: Data) {
         id = UUID()
         self.stamp = stamp
-        digest = Data(SHA256.hash(data: source))
+        self.digest = digest
     }
 
     func matches(_ url: URL) throws -> Bool {

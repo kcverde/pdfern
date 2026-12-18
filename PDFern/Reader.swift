@@ -106,6 +106,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     var editor: Editor?
     var book: BookSession?
     func organize(beside other: Reader? = nil) {
+        editor?.cancelPreparation()
         do { book = try BookSession(reader: self, companion: other) } catch {
             editor?.message = error.localizedDescription
         }
@@ -137,6 +138,8 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
 
     var panel: Panel? {
         didSet {
+            if panel != oldValue { editor?.cancelPreparation() }
+            if panel == .scan { scans?.requestAll() }
             if oldValue == .scan && panel != .scan {
                 returnToAutofill = false
                 requestedFieldTools = false
@@ -217,14 +220,14 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         guard document.allowsCopying, !document.isEncrypted else { return }
         let index = ScanIndex(url: url, frozen: frozen, count: document.pageCount)
         scans = index
-        index.visible = pageNumber - 1
         editor?.scans = index
         index.onUpdate = { [weak self] page in
             guard let self else { return }
             if !self.searching { self.appendRecognizedHits(page) }
             if self.pageNumber == page + 1 { self.editor?.showGuides(page) }
         }
-        index.start(language: .automatic)
+        index.follow(pageNumber - 1)
+        if !searchText.isEmpty || panel == .scan { index.requestAll() }
     }
 
     func setLanguage(_ language: ScanLanguage) {
@@ -234,6 +237,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     }
 
     func close() {
+        editor?.cancelPreparation()
         scans?.cancel()
         clearRecognitionMark()
         editor?.clearGuides()
@@ -265,7 +269,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
             if index < document.pageCount { pageNumber = index + 1 }
         }
         if scans?.visible != pageNumber - 1, let scans {
-            scans.visible = pageNumber - 1
+            scans.follow(pageNumber - 1)
             editor?.showGuides(scans.visible)
         }
         hasNext = view.canGoToNextPage
@@ -427,6 +431,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         debounce = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
+            self.scans?.requestAll()
             self.pendingQuery = text
             self.startPendingSearch()
         }

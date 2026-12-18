@@ -57,7 +57,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #if SIGNED_UPDATES
             if !isTesting { updates.startUpdater() }
         #endif
-        if windows.isEmpty && !isTesting { showRecents() }
+        if windows.isEmpty && opening == nil && !isTesting { showRecents() }
     }
 
     private var isTesting: Bool {
@@ -110,7 +110,22 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    private var opening: Task<Void, Never>?
+
     func open(_ urls: [URL]) {
+        enqueueOpen(urls)
+    }
+
+    // Keep Finder batches and Open Beside in order, even while restoring a working copy.
+    private func enqueueOpen(_ urls: [URL], completion: (() -> Void)? = nil) {
+        opening = Task { [opening] in
+            await opening?.value
+            await openDocuments(urls)
+            completion?()
+        }
+    }
+
+    private func openDocuments(_ urls: [URL]) async {
         for url in urls {
             do {
                 if let existing = workspaceFor(url) {
@@ -125,7 +140,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 var saved: (Draft, Data)?
                 var readOnly = false
                 var detached = false
-                do { saved = try store.restore() } catch {
+                var changed = false
+                do {
+                    (saved, changed) = try await Task.detached(priority: .userInitiated) {
+                        guard let saved = try store.restore() else { return (nil, false) }
+                        return (saved, (try? saved.0.matches(url)) != true)
+                    }.value
+                } catch {
                     let alert = NSAlert()
                     alert.messageText = "Working copy unavailable"
                     alert.informativeText =
@@ -135,7 +156,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     guard alert.runModal() == .alertFirstButtonReturn else { continue }
                     readOnly = true
                 }
-                if let draft = saved?.0, (try? draft.matches(url)) != true {
+                if changed {
                     let alert = NSAlert()
                     alert.messageText = "The original has changed"
                     alert.informativeText =
@@ -152,7 +173,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     }
                 }
                 let display: PDFDocument
+                var prepared: Editor.Prepared?
                 if let saved {
+                    prepared = try await Task.detached(priority: .userInitiated) {
+                        try Editor.prepare(saved.1)
+                    }.value
                     guard let frozen = PDFDocument(data: saved.1) else { throw CopyError.unavailable }
                     display = frozen
                 } else {
@@ -163,7 +188,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let reader = Reader(access: access, document: display)
                 if !readOnly && !display.isEncrypted {
                     reader.editor = try Editor(
-                        url: url, view: reader.view, store: store, restored: saved, detached: detached)
+                        url: url, view: reader.view, store: store, prepared: prepared, draft: saved?.0,
+                        detached: detached)
                 }
                 let window = makeWindow(title: url.lastPathComponent)
                 if let origin = NSApp.mainWindow?.frame, !windows.isEmpty {
@@ -235,8 +261,19 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         picker.allowedContentTypes = [.pdf]
         picker.prompt = "Open Beside"
         guard picker.runModal() == .OK, let url = picker.url else { return }
-        if workspaceFor(url) == nil { open([url]) }
-        guard let (other, container, reader) = workspaceFor(url), other !== window,
+        if workspaceFor(url) != nil {
+            attach(url, to: window)
+        } else {
+            enqueueOpen([url]) { [weak self, weak window] in
+                if let window { self?.attach(url, to: window) }
+            }
+        }
+    }
+
+    private func attach(_ url: URL, to window: NSWindow) {
+        guard let workspace = windows[window], workspace.secondary == nil, window.attachedSheet == nil,
+            workspace.primary.editor?.exporting != true,
+            let (other, container, reader) = workspaceFor(url), other !== window,
             container.secondary == nil, reader.editor?.exporting != true, other.attachedSheet == nil,
             reader.editor?.detached != true, workspace.primary.editor?.detached != true
         else {

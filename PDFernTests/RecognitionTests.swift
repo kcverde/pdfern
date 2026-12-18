@@ -22,7 +22,7 @@ final class RecognitionTests: XCTestCase {
     private func open(_ url: URL) throws -> Reader {
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
-        reader.editor = try Editor(url: url, view: reader.view, store: store)
+        reader.editor = try Editor.preparedFixture(url: url, view: reader.view, store: store)
         reader.startScanning(frozen: nil)
         return reader
     }
@@ -142,6 +142,20 @@ final class RecognitionTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(reader.scans?.running, false)
         XCTAssertTrue(reader.scans?.pages.isEmpty == true)
+    }
+
+    func testStopPersistsAcrossNavigationAndDocumentRequestsUntilRetry() async throws {
+        let reader = try open(sample())
+        defer { reader.close() }
+        let scans = try XCTUnwrap(reader.scans)
+        scans.cancel()
+        scans.follow(0)
+        reader.toggleScan()
+        reader.query = "Annual"
+        XCTAssertFalse(scans.running)
+        XCTAssertTrue(scans.pages.isEmpty)
+        scans.start(language: .automatic)
+        _ = try await waitForIndex(reader)
     }
 
     func testRotationsAndCropOffsets() throws {

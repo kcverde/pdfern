@@ -30,10 +30,14 @@ struct ScanPanel: View {
                 .onChange(of: fields) {
                     if fields {
                         reader.editor?.inspectFields(index)
-                        if reader.editor?.showing != true { fields = false }
+                        if reader.editor?.showing != true && reader.editor?.preparing != true { fields = false }
                     } else {
+                        reader.editor?.cancelPreparation()
                         reader.editor?.leaveFieldTools()
                     }
+                }
+                .onChange(of: reader.editor?.preparing) {
+                    if reader.editor?.preparing != true && reader.editor?.showing != true { fields = false }
                 }
                 .onChange(of: reader.editor?.showing) { if reader.editor?.showing != true { fields = false } }
                 .onChange(of: index) {

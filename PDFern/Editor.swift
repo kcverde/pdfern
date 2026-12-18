@@ -1,16 +1,16 @@
 import AppKit
+import CryptoKit
 import Observation
 import PDFKit
 
 @MainActor @Observable
 final class Editor {
-    struct Field: Identifiable {
+    struct Field: Identifiable, Sendable {
         let id: String
         let page: Int
         let bounds: CGRect
         let value: String
         let limit: Int
-        let font: NSFont?
         let required: Bool
         let hint: String?
         let printed: String
@@ -47,14 +47,16 @@ final class Editor {
     let store: DraftStore
     let detached: Bool
     private let stamp: SourceStamp?
-    private var source: Data?
+    private var prepared: Prepared?
+    private var source: Data? { prepared?.data }
+    private var preparation: Task<Void, Never>?
+    var preparing: Bool { preparation != nil }
     private(set) var draft: Draft?
-    private(set) var fields: [Field] = []
-    private var nativeTargets: [ReviewItem] = []
+    var fields: [Field] { prepared?.fields ?? [] }
     private(set) var target: Target?
     private var baseline: Answers?
     private var originalRedo: [Answers] = []
-    private var annotations: [UUID: PDFAnnotation] = [:]
+    @ObservationIgnored private var renderedPages: [Int: (items: [PageItem], annotations: [PDFAnnotation])] = [:]
     private var timer: Task<Void, Never>?
     private var revision = 0
     private(set) var editVersion = UUID()
@@ -79,7 +81,7 @@ final class Editor {
     }
 
     init(
-        url: URL, view: ReadingView, store: DraftStore, restored: (Draft, Data)? = nil,
+        url: URL, view: ReadingView, store: DraftStore, prepared: Prepared? = nil, draft: Draft? = nil,
         detached: Bool = false, profileVault: ProfileVault? = nil
     ) throws {
         if let profileVault { vault = profileVault }
@@ -87,9 +89,13 @@ final class Editor {
         self.view = view
         self.store = store
         self.detached = detached
-        stamp = restored?.0.stamp ?? (try? SourceStamp(url))
-        if let (draft, data) = restored {
-            try prepare(data, allowRotation: true)
+        stamp = draft?.stamp ?? (try? SourceStamp(url))
+        if let prepared {
+            guard prepared.count == view.document?.pageCount else { throw CopyError.changed }
+            self.prepared = prepared
+        }
+        if let draft {
+            guard prepared?.digest == draft.digest else { throw CopyError.changed }
             self.draft = draft
             if draft.answers.review != nil { try? vault.load() }
             didSubmit = true
@@ -111,14 +117,24 @@ final class Editor {
         if draft.page > 0, let page = view.document?.page(at: draft.page - 1) { view.go(to: page) }
     }
 
-    private func prepare(_ data: Data, allowRotation: Bool) throws {
-        guard let clean = PDFDocument(data: data), clean.pageCount == view.document?.pageCount else {
-            throw CopyError.changed
-        }
-        try Form.supported(clean, allowRotation: allowRotation)
-        rotated = (0..<clean.pageCount).contains { clean.page(at: $0)?.rotation != 0 }
+    // Only value data crosses back to the view. Never inspect its live PDF off main.
+    struct Prepared: Sendable {
+        let data: Data
+        let digest: Data
+        let count: Int
+        let rotated: Bool
+        let fields: [Field]
+        let targets: [ReviewItem]
+    }
+
+    nonisolated static func prepare(_ data: Data) throws -> Prepared {
+        try Task.checkCancellation()
+        guard let clean = PDFDocument(data: data) else { throw CopyError.changed }
+        try Form.supported(clean, allowRotation: true)
+        let rotated = (0..<clean.pageCount).contains { clean.page(at: $0)?.rotation != 0 }
         let widgets = Form.widgets(clean)
-        fields = widgets.compactMap { widget in
+        let fields: [Field] = try widgets.compactMap { widget in
+            try Task.checkCancellation()
             guard let page = widget.page, let name = widget.fieldName else { return nil }
             let top = CGRect(
                 x: widget.bounds.minX - 2, y: widget.bounds.maxY, width: widget.bounds.width + 4, height: 20)
@@ -163,24 +179,58 @@ final class Editor {
             }
             return Field(
                 id: name, page: clean.index(for: page), bounds: widget.bounds,
-                value: widget.widgetStringValue ?? "", limit: widget.maximumLength, font: widget.font,
+                value: widget.widgetStringValue ?? "", limit: widget.maximumLength,
                 required: ((widget.value(forAnnotationKey: .widgetFieldFlags) as? NSNumber)?.intValue ?? 0) & 2
                     != 0, hint: hint, printed: printed, besideSignature: besideSignature)
         }
-        nativeTargets = buildNativeTargets()
-        source = data
+        return Prepared(
+            data: data, digest: Data(SHA256.hash(data: data)), count: clean.pageCount,
+            rotated: rotated, fields: fields, targets: try buildNativeTargets(fields))
     }
 
-    private var rotated = false
-    private func begin(allowRotation: Bool = false) throws {
-        if source != nil {
-            if rotated && !allowRotation { throw CopyError.incompatible }
-            return
+    // The first edit is lazy. A newer command supersedes a pending one, including a field click.
+    private func deferUntilPrepared(_ action: @escaping @MainActor (Editor) -> Void) -> Bool {
+        guard prepared == nil else { return false }
+        guard let stamp else {
+            message = CopyError.changed.localizedDescription
+            return true
         }
-        guard let stamp, try SourceStamp(url) == stamp else { throw CopyError.changed }
-        let bytes = try Data(contentsOf: url)
-        guard try SourceStamp(url) == stamp else { throw CopyError.changed }
-        try prepare(bytes, allowRotation: allowRotation)
+        cancelPreparation()
+        let job = Task.detached(priority: .userInitiated) { [url] in
+            guard try SourceStamp(url) == stamp else { throw CopyError.changed }
+            let data = try Data(contentsOf: url)
+            guard try SourceStamp(url) == stamp else { throw CopyError.changed }
+            return try Self.prepare(data)
+        }
+        preparation = Task { [weak self] in
+            do {
+                let result = try await withTaskCancellationHandler {
+                    try await job.value
+                } onCancel: { job.cancel() }
+                guard !Task.isCancelled, let self, let doc = self.view.document else { return }
+                guard doc.pageCount == result.count, try SourceStamp(self.url) == stamp else {
+                    throw CopyError.changed
+                }
+                self.prepared = result
+                self.preparation = nil
+                action(self)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.preparation = nil
+                self?.message = error.localizedDescription
+            }
+        }
+        return true
+    }
+
+    func cancelPreparation() {
+        preparation?.cancel()
+        preparation = nil
+    }
+
+    private func requirePrepared(allowRotation: Bool = false) throws {
+        guard let prepared else { throw CopyError.unavailable }
+        if prepared.rotated && !allowRotation { throw CopyError.incompatible }
     }
 
     // Document-session inputs only. Never include these in Draft or Answers.
@@ -206,7 +256,6 @@ final class Editor {
 
     enum Inspector { case setup, review, sign, learn, markup, redact }
     var drawingRegion = false
-    private var regionGuides: [PDFAnnotation] = []
     var markTool = PageMark.Tool.highlight
     var markInk = PageMark.Ink.yellow
     var markWidth: CGFloat = 2
@@ -214,9 +263,9 @@ final class Editor {
     private var markID: UUID?
     private var drawingPoints: [CGPoint] = []
     private var drawing: PDFAnnotation?
-    private var renderedMarks: [PDFAnnotation] = []
     var inspector: Inspector? {
         didSet {
+            if inspector == .setup || inspector == .review { scans?.requestAll() }
             if oldValue == .markup || oldValue == .redact { clearDrawing() }
             if oldValue == .redact { drawingRegion = false }
             if oldValue == .sign && inspector != .sign { clearMarkPreview() }
@@ -245,7 +294,6 @@ final class Editor {
     private var markPreview: [PDFAnnotation] = []
     private var provisional = Set<String>()
     private var originalColors: [String: NSColor] = [:]
-    private var signedAnnotations: [PDFAnnotation] = []
     var scans: ScanIndex?
     private var guides: [PDFAnnotation] = []
     private(set) var addingField = false
@@ -298,9 +346,10 @@ final class Editor {
     }
 
     func inspectFields(_ index: Int) {
+        if deferUntilPrepared({ $0.inspectFields($0.scans?.visible ?? index) }) { return }
         guard !hasRedactions else { return }
         do {
-            try begin()
+            try requirePrepared()
             finish()
             showing = true
             chosen = blanks(index).first?.id
@@ -370,7 +419,7 @@ final class Editor {
     }
 
     func changeLayout(_ fields: [BlankField], on index: Int) {
-        guard let scan = scans?.pages[index], let stamp, let source else { return }
+        guard let scan = scans?.pages[index], let stamp, let prepared else { return }
         addingField = false
         let old = blanks(index)
         guard
@@ -385,7 +434,7 @@ final class Editor {
             return
         }
         finish()
-        var current = draft ?? Draft(stamp: stamp, source: source)
+        var current = draft ?? Draft(stamp: stamp, digest: prepared.digest)
         var next = current.answers
         var layouts = next.layouts ?? [:]
         layouts[index] = fields
@@ -489,6 +538,7 @@ final class Editor {
     }
 
     func toggle() {
+        if deferUntilPrepared({ $0.toggle() }) { return }
         guard !hasRedactions else { return }
         if showing {
             finish()
@@ -498,7 +548,7 @@ final class Editor {
             return
         }
         do {
-            try begin()
+            try requirePrepared()
             showing = true
             let index = scans?.visible ?? 0
             showGuides(index)
@@ -572,8 +622,11 @@ final class Editor {
             if target != nil { finish() }
             return false
         }
+        if deferUntilPrepared({ [weak page] editor in
+            if let page { _ = editor.click(page: page, at: point) }
+        }) { return true }
         do {
-            try begin()
+            try requirePrepared()
             if let overlay, !placing {
                 select(.text(overlay.id))
             } else if let widget, !placing {
@@ -662,11 +715,23 @@ final class Editor {
         select(.field(names[(index + names.count + direction) % names.count]), reveal: true)
     }
 
+    // The displayed widget owns its font, including any embedded font specific to this PDF.
+    private func widget(for field: Field) -> PDFAnnotation? {
+        view.document?.page(at: field.page)?.annotations.first {
+            $0.type == "Widget" && $0.fieldName == field.id && $0.bounds == field.bounds
+        }
+    }
+
+    private func fits(_ value: String, in field: Field) -> Bool {
+        guard let widget = widget(for: field) else { return false }
+        return Form.fits(value, in: field.bounds, font: widget.font)
+    }
+
     var overflow: Bool {
         guard let answers = draft?.answers else { return false }
         for field in fields {
             if let value = answers.fields[field.id],
-                !Form.fits(value, in: field.bounds, font: field.font)
+                !fits(value, in: field)
             {
                 return true
             }
@@ -677,7 +742,7 @@ final class Editor {
     }
 
     func update(_ input: String) {
-        guard let target, let baseline, let source, let stamp, !input.contains(where: \.isNewline) else {
+        guard let target, let baseline, let prepared, let stamp, !input.contains(where: \.isNewline) else {
             return
         }
         var next = baseline
@@ -716,7 +781,7 @@ final class Editor {
         text = input
         if draft == nil {
             guard next != baseline else { return }
-            draft = Draft(stamp: stamp, source: source)
+            draft = Draft(stamp: stamp, digest: prepared.digest)
         }
         guard var current = draft, next != current.answers else { return }
         if current.answers == baseline {
@@ -812,11 +877,7 @@ final class Editor {
         }
         var changed = Set<Int>()
         for field in fields {
-            guard let page = pdf.page(at: field.page),
-                let widget = page.annotations.first(where: {
-                    $0.type == "Widget" && $0.fieldName == field.id && $0.bounds == field.bounds
-                })
-            else { continue }
+            guard let widget = widget(for: field) else { continue }
             let value = answers.fields[field.id] ?? field.value
             if review != nil || provisional.contains(field.id) {
                 let ready = proposedIDs.contains(field.id)
@@ -835,65 +896,7 @@ final class Editor {
             }
         }
         provisional = proposedIDs
-        for annotation in annotations.values {
-            if let page = annotation.page {
-                changed.insert(pdf.index(for: page))
-                page.removeAnnotation(annotation)
-            }
-        }
-        annotations.removeAll()
-        for item in answers.overlays {
-            let annotation = Form.overlay(item)
-            if provisional.contains("scan-" + item.id.uuidString) {
-                annotation.fontColor = NSColor(srgbRed: 0.13, green: 0.33, blue: 0.77, alpha: 1)
-            }
-            annotation.isReadOnly = true
-            annotations[item.id] = annotation
-            pdf.page(at: item.page)?.addAnnotation(annotation)
-            changed.insert(item.page)
-        }
-        for mark in renderedMarks {
-            if let page = mark.page {
-                changed.insert(pdf.index(for: page))
-                page.removeAnnotation(mark)
-            }
-        }
-        renderedMarks = []
-        for mark in answers.marks ?? [] where mark.tool != .select {
-            let annotation = mark.annotation()
-            if mark.tool.needsText { annotation.isReadOnly = true }
-            pdf.page(at: mark.page)?.addAnnotation(annotation)
-            renderedMarks.append(annotation)
-            changed.insert(mark.page)
-        }
-        for annotation in signedAnnotations {
-            if let page = annotation.page {
-                changed.insert(pdf.index(for: page))
-                page.removeAnnotation(annotation)
-            }
-        }
-        signedAnnotations = []
-        for mark in draft?.signatures ?? [] {
-            guard let page = pdf.page(at: mark.page) else { continue }
-            let ink = mark.annotations()
-            signedAnnotations.append(contentsOf: ink)
-            for annotation in ink { page.addAnnotation(annotation) }
-            changed.insert(mark.page)
-        }
-        for guide in regionGuides {
-            if let page = guide.page {
-                changed.insert(pdf.index(for: page))
-                page.removeAnnotation(guide)
-            }
-        }
-        regionGuides.removeAll()
-        for region in regions {
-            guard let page = pdf.page(at: region.page) else { continue }
-            let guide = Self.regionGuide(region.bounds)
-            page.addAnnotation(guide)
-            regionGuides.append(guide)
-            changed.insert(region.page)
-        }
+        refreshAnnotations(answers, in: pdf, changed: &changed)
         if hasRedactions {
             showing = false
             if inspector != nil && inspector != .redact { inspector = .redact }
@@ -901,6 +904,62 @@ final class Editor {
         for index in changed { if let page = pdf.page(at: index) { view.annotationsChanged(on: page) } }
         if let scans { showGuides(scans.visible) }
         view.needsDisplay = true
+    }
+
+    // Compare the displayed content, including preview styling, independently of undo history.
+    // Each page keeps its drawing order. Transient selection and drag guides are managed separately.
+    private enum PageItem: Equatable {
+        case text(OverlayText, proposed: Bool)
+        case mark(PageMark)
+        case signature(VisualSignature)
+        case region(RedactionRegion)
+
+        @MainActor func annotations() -> [PDFAnnotation] {
+            switch self {
+            case .text(let item, let proposed):
+                let annotation = Form.overlay(item)
+                if proposed { annotation.fontColor = NSColor(srgbRed: 0.13, green: 0.33, blue: 0.77, alpha: 1) }
+                annotation.isReadOnly = true
+                return [annotation]
+            case .mark(let mark):
+                let annotation = mark.annotation()
+                if mark.tool.needsText { annotation.isReadOnly = true }
+                return [annotation]
+            case .signature(let signature): return signature.annotations()
+            case .region(let region): return [Editor.regionGuide(region.bounds)]
+            }
+        }
+    }
+
+    private func refreshAnnotations(_ answers: Answers, in pdf: PDFDocument, changed: inout Set<Int>) {
+        var pages: [Int: [PageItem]] = [:]
+        for item in answers.overlays {
+            let proposed = !provisional.isEmpty && provisional.contains("scan-" + item.id.uuidString)
+            pages[item.page, default: []].append(.text(item, proposed: proposed))
+        }
+        for mark in answers.marks ?? [] where mark.tool != .select {
+            pages[mark.page, default: []].append(.mark(mark))
+        }
+        for signature in draft?.signatures ?? [] {
+            pages[signature.page, default: []].append(.signature(signature))
+        }
+        for region in answers.redactions ?? [] {
+            pages[region.page, default: []].append(.region(region))
+        }
+
+        // Include pages that lost their last annotation through undo, discard or signature removal.
+        for index in Set(renderedPages.keys).union(pages.keys) {
+            guard renderedPages[index]?.items != pages[index], let page = pdf.page(at: index) else { continue }
+            if let previous = renderedPages.removeValue(forKey: index) {
+                for annotation in previous.annotations { page.removeAnnotation(annotation) }
+            }
+            if let items = pages[index] {
+                let annotations = items.flatMap { $0.annotations() }
+                for annotation in annotations { page.addAnnotation(annotation) }
+                renderedPages[index] = (items, annotations)
+            }
+            changed.insert(index)
+        }
     }
 
     private func captureViewport() {
@@ -963,6 +1022,7 @@ final class Editor {
     }
 
     func discard() throws {
+        cancelPreparation()
         editVersion = UUID()
         timer?.cancel()
         timer = nil
@@ -982,9 +1042,7 @@ final class Editor {
         showing = false
         clearGuides()
         if detached { view.window?.close() }
-        source = nil
-        fields = []
-        nativeTargets = []
+        prepared = nil
     }
 
     func export(_ kind: ExportKind) {
@@ -1027,9 +1085,10 @@ extension Editor {
     }
 
     func openInspector(_ panel: Inspector) {
+        if deferUntilPrepared({ $0.openInspector(panel) }) { return }
         do {
             guard panel == .redact || !hasRedactions else { throw CopyError.pendingRedactions }
-            try begin(allowRotation: panel == .redact)
+            try requirePrepared(allowRotation: panel == .redact)
             if panel == .redact
                 && (view.document?.allowsCopying != true || view.document?.allowsPrinting != true)
             {
@@ -1056,8 +1115,8 @@ extension Editor {
     }
 
     private func commit(_ next: Answers) {
-        guard let source, let stamp else { return }
-        var current = draft ?? Draft(stamp: stamp, source: source)
+        guard let prepared, let stamp else { return }
+        var current = draft ?? Draft(stamp: stamp, digest: prepared.digest)
         guard next != current.answers else { return }
         current.undo = Array((current.undo + [current.answers]).suffix(100))
         current.redo.removeAll()
@@ -1090,11 +1149,12 @@ extension Editor {
         let documentID: ObjectIdentifier
     }
 
-    private func buildNativeTargets() -> [ReviewItem] {
+    nonisolated private static func buildNativeTargets(_ fields: [Field]) throws -> [ReviewItem] {
         var items: [ReviewItem] = []
         let groups = Dictionary(grouping: fields, by: \.id)
         var seen = Set<String>()
         for field in fields where seen.insert(field.id).inserted {
+            try Task.checkCancellation()
             guard let group = groups[field.id] else { continue }
             guard group.allSatisfy({ $0.value.isEmpty && !$0.requestsToday }) else { continue }
             let hints = group.compactMap { $0.hint?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
@@ -1126,7 +1186,7 @@ extension Editor {
     }
 
     private func targets(in next: inout Answers, saveLayout: Bool) -> [ReviewItem] {
-        var items = nativeTargets
+        var items = prepared?.targets ?? []
         if let scans {
             for index in scans.pages.keys.sorted() {
                 guard let scan = scans.pages[index] else { continue }
@@ -1168,7 +1228,7 @@ extension Editor {
         throws -> AutofillPlan
     {
         guard !hasRedactions else { throw CopyError.pendingRedactions }
-        try begin()
+        try requirePrepared()
         if scans?.running == true && review != nil { throw AutofillError.changed }
         guard vault.profile(profile.id)?.revision == profile.revision else { throw CopyError.staleProfile }
         finish()
@@ -1308,7 +1368,7 @@ extension Editor {
             return Form.fits(value, in: item.bounds, font: NSFont(name: "Helvetica", size: 12))
         }
         return fields.filter { $0.id == item.id }.allSatisfy {
-            ($0.limit <= 0 || value.utf16.count <= $0.limit) && Form.fits(value, in: $0.bounds, font: $0.font)
+            ($0.limit <= 0 || value.utf16.count <= $0.limit) && fits(value, in: $0)
         }
     }
 
@@ -1497,15 +1557,15 @@ extension Editor {
 
     func approveMark() throws {
         guard !hasRedactions else { throw CopyError.pendingRedactions }
-        try begin()
-        guard let mark = pendingMark, let pdf = view.document, let source, let stamp else {
+        try requirePrepared()
+        guard let mark = pendingMark, let pdf = view.document, let prepared, let stamp else {
             throw CopyError.invalidMark
         }
         try mark.validate(in: pdf)
         guard review?.pending.isEmpty != false, requiredBlanks == 0, !overflow else {
             throw CopyError.incomplete
         }
-        var current = draft ?? Draft(stamp: stamp, source: source)
+        var current = draft ?? Draft(stamp: stamp, digest: prepared.digest)
         guard
             !(current.signatures ?? []).contains(where: {
                 let previous = $0.date == nil ? $0.bounds : $0.bounds.union($0.dateBounds)
@@ -1775,7 +1835,7 @@ extension Editor {
     }
 
     func useToday(_ target: TodayTarget, now: Date = Date()) throws {
-        try begin()
+        try requirePrepared()
         finish()
         guard pendingMark == nil, let current = todayTargets.first(where: { $0.id == target.id }),
             current.bounds == target.bounds, current.page == target.page
@@ -1791,7 +1851,7 @@ extension Editor {
             guard
                 fields.filter({ $0.id == current.id }).allSatisfy({
                     ($0.limit <= 0 || value.utf16.count <= $0.limit)
-                        && Form.fits(value, in: $0.bounds, font: $0.font)
+                        && fits(value, in: $0)
                 })
             else { throw CopyError.overflow }
             next.fields[current.id] = value

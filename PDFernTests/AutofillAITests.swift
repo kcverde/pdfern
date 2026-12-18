@@ -16,7 +16,7 @@ final class AutofillAITests: XCTestCase {
         let profile = try vault.save(Profile(name: "Applicant", notes: notes), creating: true)
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
-        let editor = try Editor(url: url, view: reader.view, store: store, profileVault: vault)
+        let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store, profileVault: vault)
         reader.editor = editor
         addTeardownBlock { [root] in try? FileManager.default.removeItem(at: root) }
         return (reader, editor, profile)
@@ -354,7 +354,7 @@ final class AutofillAITests: XCTestCase {
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         defer { reader.close() }
         let store = DraftStore(url: url, root: root.appendingPathComponent("scans")) { [key] _ in key }
-        let editor = try Editor(url: url, view: reader.view, store: store, profileVault: vault)
+        let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store, profileVault: vault)
         reader.editor = editor
         reader.startScanning(frozen: nil)
         let deadline = ContinuousClock.now + .seconds(60)

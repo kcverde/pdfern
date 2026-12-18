@@ -28,7 +28,7 @@ final class ProfileTests: XCTestCase {
     func open(_ url: URL, vault: ProfileVault) throws -> Reader {
         let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
-        reader.editor = try Editor(
+        reader.editor = try Editor.preparedFixture(
             url: url, view: reader.view, store: store, restored: store.restore(), profileVault: vault)
         return reader
     }
@@ -289,15 +289,19 @@ final class ProfileTests: XCTestCase {
         XCTAssertNil(editor.draft)
         try editor.approveMark()
         XCTAssertNotNil(editor.draft?.signatures?.first)
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        XCTAssertTrue(page.annotations.contains { $0.type == "Ink" })
+        XCTAssertTrue(page.annotations.contains { $0.contents == signature.date })
         editor.inspector = nil
         editor.place()
-        XCTAssertTrue(
-            editor.click(page: try XCTUnwrap(reader.document.page(at: 0)), at: CGPoint(x: 120, y: 300)))
+        XCTAssertTrue(editor.click(page: page, at: CGPoint(x: 120, y: 300)))
         editor.update("Later edit")
         XCTAssertNil(editor.draft?.signatures?.first)
+        XCTAssertFalse(page.annotations.contains { $0.type == "Ink" || $0.contents == signature.date })
         editor.finish()
         editor.undo()
         XCTAssertNil(editor.draft?.signatures?.first)
+        XCTAssertFalse(page.annotations.contains { $0.userName == "PDFern" })
         XCTAssertEqual(editor.draft?.signatureRemoved, true)
     }
 
@@ -317,8 +321,14 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(editor.review?.items.count, 8)
         XCTAssertTrue(editor.review?.ready.isEmpty == true)
         let email = try XCTUnwrap(editor.review?.items.first { $0.attribute == .email })
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        func emailColor() throws -> NSColor {
+            try XCTUnwrap(page.annotations.first { $0.contents == "maya@example.org" }?.fontColor)
+        }
+        let preview = try emailColor()
         try editor.resolve(email.id, .source(XCTUnwrap(email.candidates.first?.id)))
         XCTAssertEqual(editor.draft?.answers.overlays.first?.text, "maya@example.org")
+        XCTAssertNotEqual(try emailColor(), preview)
         let output = try ExportJob(source: Data(contentsOf: url), draft: XCTUnwrap(editor.draft), kind: .flat)
             .render()
         XCTAssertTrue(PDFDocument(data: output)?.string?.contains("maya@example.org") == true)

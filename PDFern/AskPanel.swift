@@ -122,8 +122,8 @@ struct AskPanel: View {
             .onChange(of: question) { resetAnswer() }
             .onChange(of: model) { resetAnswer() }
             .onChange(of: action) { resetAnswer() }
-            .onChange(of: range) { resetAnswer() }
-            .onChange(of: useSelection) { resetAnswer() }
+            .onChange(of: range) { updateScope() }
+            .onChange(of: useSelection) { updateScope() }
             .onChange(of: reader.editor?.draft?.answers) { resetAnswer() }
             .onChange(of: provider) {
                 cancel()
@@ -171,6 +171,14 @@ struct AskPanel: View {
             key = ""
             notice = save ? "Key saved for this provider." : "Saved key removed."
         } catch { notice = error.localizedDescription }
+    }
+
+    private func updateScope() {
+        resetAnswer()
+        guard !useSelection, let pages = try? PageBook.range(range, count: reader.document.pageCount),
+            pages.contains(where: { $0 != reader.pageNumber - 1 })
+        else { return }
+        reader.scans?.requestAll()
     }
 
     private func prepare() {

@@ -24,7 +24,7 @@ final class FormDateTests: XCTestCase {
             defer { reader.close() }
             let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
             let vault = ProfileVault(file: root.appendingPathComponent("people")) { [key] _ in key }
-            let editor = try Editor(url: url, view: reader.view, store: store, profileVault: vault)
+            let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store, profileVault: vault)
             reader.editor = editor
             reader.startScanning(frozen: nil)
             editor.openInspector(.setup)
@@ -71,7 +71,7 @@ final class FormDateTests: XCTestCase {
         }
         for name in ["signature", "dateOfBirth", "email", "expirationDate", "consent"] {
             let field = Editor.Field(
-                id: name, page: 0, bounds: .zero, value: "", limit: 0, font: nil,
+                id: name, page: 0, bounds: .zero, value: "", limit: 0,
                 required: false, hint: nil, printed: "Date", besideSignature: true)
             XCTAssertFalse(field.requestsToday, name)
         }
@@ -107,7 +107,7 @@ final class FormDateTests: XCTestCase {
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         defer { reader.close() }
         let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
-        let editor = try Editor(url: url, view: reader.view, store: store)
+        let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store)
         editor.toggle()
         XCTAssertEqual(editor.todayTargets.map(\.id), ["todayDate"])
         let target = try XCTUnwrap(editor.todayTargets.first)
@@ -128,7 +128,7 @@ final class FormDateTests: XCTestCase {
         let profile = try vault.save(Profile(name: "Example", notes: "Born 04/05/1991"), creating: true)
         let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
         let first = Reader(access: FileAccess(url), document: try Application.load(url))
-        let initial = try Editor(url: url, view: first.view, store: store, profileVault: vault)
+        let initial = try Editor.preparedFixture(url: url, view: first.view, store: store, profileVault: vault)
         try initial.propose(profile: profile, referenceIDs: [])
         let dob = try XCTUnwrap(initial.review?.items.first { $0.id == "dateOfBirth" })
         XCTAssertEqual(Set(dob.candidates.map(\.value)), ["04/05/1991", "05/04/1991"])
@@ -136,7 +136,7 @@ final class FormDateTests: XCTestCase {
         XCTAssertTrue(initial.flush())
         first.close()
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
-        reader.editor = try Editor(
+        reader.editor = try Editor.preparedFixture(
             url: url, view: reader.view, store: store, restored: store.restore(), profileVault: vault)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760), styleMask: [.titled, .closable],

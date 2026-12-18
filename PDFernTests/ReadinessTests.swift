@@ -77,7 +77,7 @@ final class ReadinessTests: XCTestCase {
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         defer { reader.close() }
         let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
-        let editor = try Editor(url: url, view: reader.view, store: store, profileVault: vault)
+        let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store, profileVault: vault)
         let plan = try editor.prepareAutofill(profile: profile, referenceIDs: [], session: [], note: "")
         XCTAssertEqual(plan.review.items.compactMap(\.attribute), [.given, .family, .birth, .email])
         XCTAssertEqual(editor.detectedFieldCount, 4)
@@ -103,7 +103,7 @@ extension ReadinessTests {
         let profile = try vault.save(
             Profile(name: "Elena Vega", notes: "Email: elena@example.org\nBorn 1991-04-18"), creating: true)
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
-        let editor = try Editor(
+        let editor = try Editor.preparedFixture(
             url: url, view: reader.view,
             store: DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key },
             profileVault: vault)

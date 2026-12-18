@@ -65,7 +65,7 @@ final class RedactionTests: XCTestCase {
         try store.flush(old, source: input)
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         defer { reader.close() }
-        let editor = try Editor(url: url, view: reader.view, store: store, restored: store.restore())
+        let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store, restored: store.restore())
         reader.editor = editor
         XCTAssertFalse(editor.hasRedactions)
         XCTAssertEqual(editor.draft?.answers, old.answers)
@@ -73,6 +73,12 @@ final class RedactionTests: XCTestCase {
         reader.view.currentSelection = reader.document.findString("Annual", withOptions: []).first
         editor.redactSelection()
         XCTAssertEqual(editor.regions.count, 1)
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        let bounds = try XCTUnwrap(editor.regions.first?.bounds)
+        func hasGuide() -> Bool {
+            page.annotations.contains { $0.type == "Square" && !$0.shouldPrint && $0.bounds == bounds }
+        }
+        XCTAssertTrue(hasGuide())
         XCTAssertTrue(reader.view.blockOutput?() == true)
         reader.ask()
         XCTAssertNil(reader.panel)
@@ -96,10 +102,11 @@ final class RedactionTests: XCTestCase {
         editor.undo()
         XCTAssertFalse(editor.approvedCopy(copy, approval: approval))
         XCTAssertFalse(editor.hasRedactions)
+        XCTAssertFalse(hasGuide())
         editor.undo(redo: true)
+        XCTAssertTrue(hasGuide())
         XCTAssertFalse(editor.approvedCopy(copy, approval: approval))
         editor.drawingRegion = true
-        let page = try XCTUnwrap(reader.document.page(at: 0))
         let start = CGPoint(x: 240, y: 88)
         XCTAssertTrue(editor.click(page: page, at: start))
         editor.dragField(page: page, from: start, to: CGPoint(x: 120, y: 63), end: true)
@@ -191,7 +198,7 @@ extension RedactionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let url = try sample()
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
-        let editor = try Editor(
+        let editor = try Editor.preparedFixture(
             url: url, view: reader.view, store: DraftStore(url: url, root: root) { [key] _ in key })
         reader.editor = editor
         editor.openInspector(.redact)

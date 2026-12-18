@@ -95,7 +95,9 @@ For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Ant
 2. Press ⌘2 or choose **View → Recognized Text and Fields**. In **Text**, select and copy a line or use the target icon to locate it on the page. Automatic language detection can be overridden with English or Spanish.
 3. Switch to **Fields**. Click a box to fill it. Drag the outline to move it or use its right edge to resize. The sidebar also offers position and size controls, roles, reading order, and manual field creation and removal.
 4. Choose **Save Blank Template**. Open a second copy of the same blank scan, press ⌘2 and select **Fields → Preview Template**. Check the orange outlines and choose **Apply Template**. Only matching page layouts are eligible. No answers travel with the template.
-5. Choose **Export → Searchable PDF** when recognition finishes. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
+5. Choose **Export → Searchable PDF** when recognition finishes. If pages are still pending, choose **Prepare Searchable PDF** to open the recognition panel and export from there once it finishes. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
+
+During ordinary reading, PDFern recognizes the current page and reuses results as you navigate. Searching, opening Recognized Text and Fields, using Autofill or Review, or asking about other pages starts recognition across the document. Use **Stop** in the recognition panel to pause it and **Retry** to resume.
 
 Recognition results stay in memory while the document is open. Templates are encrypted locally and match the rendered blank page. A different scan or a changed revision can require a new layout. Detection targets rectangular single-line boxes. Use **Add Field** for missed locations.
 

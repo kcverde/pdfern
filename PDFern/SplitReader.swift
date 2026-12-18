@@ -31,6 +31,7 @@ final class ReadingWindow {
 
     func activate(_ reader: Reader) {
         guard reader !== active, available.contains(where: { $0 === reader }) else { return }
+        active.editor?.cancelPreparation()
         active.editor?.finish()
         active.editor?.inspector = nil
         active.panel = nil

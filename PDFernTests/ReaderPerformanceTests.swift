@@ -30,6 +30,36 @@ final class ReaderPerformanceTests: XCTestCase {
         Int(times.sorted()[Int(ceil(Double(times.count) * 0.95)) - 1])
     }
 
+    func testReadingDefersOtherPagesUntilSearch() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try fixture(12, at: url)
+        let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+        defer { reader.close() }
+        let editor = try Editor(url: url, view: reader.view, store: DraftStore(url: url))
+        reader.editor = editor
+        reader.startScanning(frozen: nil)
+        let scans = try XCTUnwrap(reader.scans)
+        let start = now()
+        while scans.running && now() - start < 60_000 { try await Task.sleep(for: .milliseconds(20)) }
+        print("Reading only: \(scans.pages.count) pages scanned in \(Int(now() - start)) ms")
+        XCTAssertEqual(Set(scans.pages.keys), [0])
+        XCTAssertFalse(scans.ready)
+        reader.go(to: 4)
+        while scans.running && now() - start < 60_000 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(Set(scans.pages.keys), [0, 3])
+        reader.go(to: 1)
+        XCTAssertFalse(scans.running)
+        reader.query = "Annual"
+        while (scans.running || reader.searching) && now() - start < 60_000 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(scans.ready)
+        XCTAssertGreaterThanOrEqual(reader.hits.count, 12)
+        XCTAssertEqual(Set(reader.hits.map(\.page)), Set(1...12))
+        XCTAssertFalse(try XCTUnwrap(scans.pages[11]).lines.isEmpty)
+    }
+
     func testOpeningScrollingSearchingAndClosing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -90,5 +120,65 @@ final class ReaderPerformanceTests: XCTestCase {
         print(
             "Reader benchmark ms first \(Int(opening.removeFirst())) warmP95 \(p95(opening)) pageJumpP95 \(p95(scroll)) search \(search) close \(Int(now()-closing)) processPeakMiB \(usage.ru_maxrss/1_048_576)"
         )
+    }
+
+    // Measure synchronous editing only, without SwiftUI layout, autosave or a screen refresh.
+    func testTypingInAnnotatedFormReusesUnchangedPages() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let sample = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "Northbank-Form", withExtension: "pdf"))
+        let form = PDFDocument()
+        for index in 0..<30 {
+            let source = try XCTUnwrap(PDFDocument(url: sample))
+            let page = try XCTUnwrap(source.page(at: 0))
+            for widget in page.annotations where widget.type == "Widget" {
+                widget.fieldName = "p\(index)_\(try XCTUnwrap(widget.fieldName))"
+            }
+            form.insert(page, at: index)
+        }
+        let bytes = try XCTUnwrap(form.dataRepresentation())
+        try bytes.write(to: url, options: .atomic)
+        var draft = Draft(stamp: try SourceStamp(url), source: bytes)
+        draft.answers.marks = []
+        for index in 0..<form.pageCount {
+            for row in 0..<8 {
+                let box = CGRect(x: 45, y: 75 + row * 25, width: 110, height: 20)
+                draft.answers.overlays.append(OverlayText(page: index, bounds: box, text: "Example"))
+                draft.answers.marks?.append(PageMark(page: index, tool: .box, bounds: box, ink: .blue))
+            }
+        }
+        let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+        defer { reader.close() }
+        let store = DraftStore(url: url) { _ in throw CopyError.unavailable }
+        let prepared = try await Task.detached { try Editor.prepare(bytes) }.value
+        let prep = now()
+        let editor = try Editor(url: url, view: reader.view, store: store, prepared: prepared, draft: draft)
+        print("Synchronous editor setup ms \(now() - prep)")
+        XCTAssertEqual(editor.fields.count, 240)
+        let last = try XCTUnwrap(reader.document.page(at: 29))
+        let original = last.annotations.filter { $0.userName == "PDFern" }
+        XCTAssertEqual(original.count, 16)
+        let first = try XCTUnwrap(reader.document.page(at: 0))
+        let widget = try XCTUnwrap(first.annotations.first { $0.fieldName == "p0_fullName" })
+        editor.select(.field("p0_fullName"))
+        var times = [Double]()
+        for i in 0..<32 {
+            let start = now()
+            editor.update("Maya \(i)")
+            times.append(now() - start)
+        }
+        times.sort()
+        let median = (times[15] + times[16]) / 2
+        print("Annotated form update ms median \(median) p95 \(times[30])")
+        XCTAssertEqual(widget.widgetStringValue, "Maya 31")
+        editor.select(.text(try XCTUnwrap(draft.answers.overlays.first?.id)))
+        editor.update("Changed")
+        XCTAssertEqual(first.annotations.filter { $0.contents == "Changed" }.count, 1)
+        editor.undo()
+        XCTAssertFalse(first.annotations.contains { $0.contents == "Changed" })
+        XCTAssertEqual(first.annotations.filter { $0.contents == "Example" }.count, 8)
+        let remaining = last.annotations.filter { $0.userName == "PDFern" }
+        XCTAssertTrue(remaining.elementsEqual(original, by: { $0 === $1 }))
     }
 }

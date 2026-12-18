@@ -5,6 +5,19 @@ import XCTest
 
 @testable import PDFern
 
+extension Editor {
+    // Unit tests of individual tools start with an already prepared synthetic document.
+    static func preparedFixture(
+        url: URL, view: ReadingView, store: DraftStore, restored: (Draft, Data)? = nil,
+        profileVault: ProfileVault? = nil
+    ) throws -> Editor {
+        let data = try restored?.1 ?? Data(contentsOf: url)
+        return try Editor(
+            url: url, view: view, store: store, prepared: prepare(data), draft: restored?.0,
+            profileVault: profileVault)
+    }
+}
+
 @MainActor
 final class WorkingCopyTests: XCTestCase {
     let key = SymmetricKey(size: .bits256)
@@ -28,8 +41,77 @@ final class WorkingCopyTests: XCTestCase {
         let saved = try store.restore()
         let document = try Application.load(url)
         let reader = Reader(access: FileAccess(url), document: document)
-        reader.editor = try Editor(url: url, view: reader.view, store: store, restored: saved)
+        reader.editor = try Editor(
+            url: url, view: reader.view, store: store, prepared: saved.map { try Editor.prepare($0.1) },
+            draft: saved?.0)
         return reader
+    }
+
+    private func waitForPreparation(_ editor: Editor) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while editor.preparing && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(editor.preparing)
+        XCTAssertNil(editor.message)
+    }
+
+    func testPendingEditRespectsToolChangesAndClose() async throws {
+        let url = try sample()
+        let reader = try open(url, store: store(url))
+        let editor = try XCTUnwrap(reader.editor)
+        editor.toggle()
+        XCTAssertTrue(editor.preparing)
+        XCTAssertFalse(editor.showing)
+        editor.openInspector(.markup)
+        try await waitForPreparation(editor)
+        XCTAssertEqual(editor.inspector, .markup)
+        XCTAssertFalse(editor.showing)
+        XCTAssertNil(editor.draft)
+        try editor.discard()
+        editor.toggle()
+        reader.showSearch()
+        XCTAssertFalse(editor.preparing)
+        editor.openInspector(.sign)
+        reader.close()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(editor.preparing)
+        XCTAssertNil(editor.inspector)
+        XCTAssertTrue(editor.fields.isEmpty)
+    }
+
+    func testSwitchingPaneCancelsPendingFieldSelection() async throws {
+        let url = try sample()
+        let other = try sample("Scan")
+        let reader = try open(url, store: store(url))
+        let second = try open(other, store: store(other))
+        defer {
+            reader.close()
+            second.close()
+        }
+        let workspace = ReadingWindow(reader)
+        let editor = try XCTUnwrap(reader.editor)
+        editor.toggle()
+        XCTAssertTrue(editor.preparing)
+        workspace.attach(second)
+        XCTAssertFalse(editor.preparing)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(editor.target)
+        XCTAssertFalse(editor.showing)
+        XCTAssertTrue(workspace.active === second)
+    }
+
+    func testFirstEditRejectsReplacedSource() async throws {
+        let url = try sample()
+        let reader = try open(url, store: store(url))
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        editor.toggle()
+        try Data(contentsOf: sample("Scan")).write(to: url, options: .atomic)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while editor.preparing && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(editor.message, CopyError.changed.localizedDescription)
+        XCTAssertFalse(editor.showing)
+        XCTAssertNil(editor.draft)
+        XCTAssertTrue(editor.fields.isEmpty)
     }
 
     func testNativeFieldAndOverlayRecoverWithHistory() async throws {
@@ -41,6 +123,7 @@ final class WorkingCopyTests: XCTestCase {
         let page = try XCTUnwrap(reader.document.page(at: 0))
         let field = try XCTUnwrap(page.annotations.first { $0.fieldName == "fullName" })
         XCTAssertTrue(editor.click(page: page, at: CGPoint(x: field.bounds.midX, y: field.bounds.midY)))
+        try await waitForPreparation(editor)
         XCTAssertNil(try store.restore())
         editor.update("May")
         editor.update("Maya Chen")
@@ -74,11 +157,12 @@ final class WorkingCopyTests: XCTestCase {
         restored.undo(redo: true)
         XCTAssertEqual(restored.draft?.answers.fields["fullName"], "Maya Chen")
         try restored.discard()
+        try await waitForPreparation(editor)
         XCTAssertNil(try store.restore())
         XCTAssertEqual(try Data(contentsOf: url), data)
     }
 
-    func testChangedAndIdenticalSourcesStaySeparate() throws {
+    func testChangedAndIdenticalSourcesStaySeparate() async throws {
         let url = try sample()
         let other = root.appendingPathComponent("other.pdf")
         try FileManager.default.copyItem(at: url, to: other)
@@ -87,6 +171,7 @@ final class WorkingCopyTests: XCTestCase {
         defer { reader.close() }
         let editor = try XCTUnwrap(reader.editor)
         editor.toggle()
+        try await waitForPreparation(editor)
         editor.update("First answer")
         editor.finish()
         XCTAssertTrue(editor.flush())
@@ -99,7 +184,7 @@ final class WorkingCopyTests: XCTestCase {
         XCTAssertEqual(try store.restore()?.1, try Data(contentsOf: other))
     }
 
-    func testFailedSaveRemainsDirtyAndRetrySucceeds() throws {
+    func testFailedSaveRemainsDirtyAndRetrySucceeds() async throws {
         let url = try sample()
         var fail = true
         let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in
@@ -110,6 +195,7 @@ final class WorkingCopyTests: XCTestCase {
         defer { reader.close() }
         let editor = try XCTUnwrap(reader.editor)
         editor.toggle()
+        try await waitForPreparation(editor)
         editor.update("Saved")
         XCTAssertFalse(editor.flush())
         XCTAssertTrue(editor.dirty && editor.saveFailed)
@@ -163,12 +249,13 @@ final class WorkingCopyTests: XCTestCase {
         }
     }
 
-    func testCancelAndOverflow() throws {
+    func testCancelAndOverflow() async throws {
         let url = try sample("Scan")
         let reader = try open(url, store: store(url))
         defer { reader.close() }
         let editor = try XCTUnwrap(reader.editor)
         editor.toggle()
+        try await waitForPreparation(editor)
         XCTAssertTrue(
             editor.click(page: try XCTUnwrap(reader.document.page(at: 0)), at: CGPoint(x: 550, y: 100)))
         editor.update(String(repeating: "W", count: 40))
@@ -231,6 +318,7 @@ final class WorkingCopyTests: XCTestCase {
         let documentView = try XCTUnwrap(reader.view.documentView)
         XCTAssertTrue(hit === documentView || hit.isDescendant(of: documentView))
         XCTAssertTrue(reader.view.onPageClick?(page, center) == true)
+        try await waitForPreparation(editor)
         XCTAssertEqual(editor.target, .field("fullName"))
         editor.update("Test Name")
         editor.advance(1)

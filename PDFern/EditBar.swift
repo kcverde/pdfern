@@ -94,6 +94,7 @@ struct EditBar: View {
 
 struct EditTools: View {
     @Bindable var editor: Editor
+    let showRecognition: () -> Void
 
     var body: some View {
         Button(editor.showing ? "Done" : "Fill", systemImage: "pencil") {
@@ -113,7 +114,11 @@ struct EditTools: View {
             .labelStyle(.iconOnly).accessibilityLabel("Sign document").help("Sign document (⇧⌘S)").disabled(
                 editor.hasRedactions)
         Menu {
-            Button("Searchable PDF…", action: editor.exportSearchable).disabled(editor.scans?.ready != true)
+            if editor.scans?.ready == true {
+                Button("Searchable PDF…", action: editor.exportSearchable)
+            } else {
+                Button("Prepare Searchable PDF…", action: showRecognition).disabled(editor.scans == nil)
+            }
             Button("Editable PDF…") { editor.export(.editable) }.disabled(!editor.hasDraft)
             Button("Flattened PDF…") { editor.export(.flat) }.disabled(!editor.hasDraft)
             Divider()

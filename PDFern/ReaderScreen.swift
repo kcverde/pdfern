@@ -19,6 +19,13 @@ struct ReaderScreen: View {
             if let editor = reader.editor, editor.showing || editor.hasDraft {
                 EditBar(editor: editor)
             }
+            if let editor = reader.editor, editor.preparing {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Preparing document for editing…")
+                    Button("Cancel", action: editor.cancelPreparation)
+                }.padding(.bottom, 6)
+            }
             Divider()
             HStack(spacing: 0) {
                 if let panel = reader.panel, panel != .ask, reader.editor?.inspector == nil {
@@ -177,7 +184,10 @@ struct ReaderScreen: View {
                 Label("Tools", systemImage: "wrench.and.screwdriver")
             }.fixedSize()
             if let editor = reader.editor {
-                EditTools(editor: editor)
+                EditTools(editor: editor) {
+                    editor.inspector = nil
+                    if reader.panel != .scan { reader.toggleScan() }
+                }
             } else {
                 Label("Read Only", systemImage: "lock").font(.callout).help(
                     "Editing is unavailable for this document.")

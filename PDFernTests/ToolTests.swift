@@ -80,7 +80,7 @@ final class ToolTests: XCTestCase {
         let doc = try Application.load(url)
         let reader = Reader(access: FileAccess(url), document: doc)
         defer { reader.close() }
-        let editor = try Editor(url: url, view: reader.view, store: store)
+        let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store)
         editor.openInspector(.markup)
         let page = try XCTUnwrap(doc.page(at: 0))
         for tool in PageMark.Tool.allCases where tool != .select {
@@ -139,7 +139,7 @@ final class ToolTests: XCTestCase {
         let store = DraftStore(url: url, root: root) { _ in key }
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         defer { reader.close() }
-        let editor = try Editor(url: url, view: reader.view, store: store)
+        let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store)
         editor.openInspector(.sign)
         editor.previewMark(
             VisualSignature(
