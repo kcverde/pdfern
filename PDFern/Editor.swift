@@ -600,6 +600,7 @@ final class Editor {
     }
 
     func select(_ selection: Target, reveal: Bool = false) {
+        confirmPendingEdit()
         showing = true
         placing = false
         baseline = draft?.answers ?? Answers()
@@ -684,7 +685,8 @@ final class Editor {
         {
             next.review?.items[i].manual = !input.isEmpty
             next.review?.items[i].fromTemporary =
-                previous.fromTemporary && previous.value(in: baseline) == input
+                (previous.fromTemporary && previous.value(in: baseline) == input)
+                || previous.candidates.contains { $0.value == input && $0.temporary }
             if input.isEmpty { next.review?.items[i].candidates = [] }
             next.review?.items[i].confirmed = false
             next.review?.items[i].skipped = false
@@ -711,19 +713,24 @@ final class Editor {
         schedule()
     }
 
-    func finish(cancel: Bool = false) {
-        // Keep the confirmation in the same undo step as the typing.
-        if !cancel, let baseline, var current = draft, let target,
+    // Keep confirmation in the same undo step as typing, including when moving between fields.
+    private func confirmPendingEdit() {
+        guard let baseline, var current = draft, let target,
             let index = current.answers.review?.items.firstIndex(where: target.matches),
-            let item = current.answers.review?.items[index], item.manual,
-            !item.value(in: current.answers).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            item.value(in: current.answers) != item.value(in: baseline)
-        {
-            current.answers.review?.items[index].confirmed = true
-            draft = current
-            refresh()
-            schedule()
-        }
+            let item = current.answers.review?.items[index], item.manual
+        else { return }
+        let value = item.value(in: current.answers)
+        guard value != item.value(in: baseline),
+            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, fits(value, item)
+        else { return }
+        current.answers.review?.items[index].confirmed = true
+        draft = current
+        refresh()
+        schedule()
+    }
+
+    func finish(cancel: Bool = false) {
+        if !cancel { confirmPendingEdit() }
         if cancel, let baseline, var current = draft, current.answers != baseline {
             current.answers = baseline
             _ = current.undo.popLast()
@@ -1161,6 +1168,8 @@ extension Editor {
                 let repeated = (counts[key]?.count ?? 0) > 1
                 let partialPostal = key == .region && facts[key] == nil
                 let candidates = facts[partialPostal ? .postal : key] ?? []
+                items[i].repeated = repeated
+                items[i].partialPostal = partialPostal && !candidates.isEmpty
                 items[i].reviewOnly =
                     item.reviewOnly == true || repeated || partialPostal
                     || candidates.contains { $0.contextual == true }
@@ -1217,6 +1226,11 @@ extension Editor {
         var proposed = plan.review
         if let engine {
             plan.request.merge(matches, into: &proposed.items, including: included, engine: engine)
+            // A contextual match can set reviewOnly without adding a second candidate.
+            for i in proposed.items.indices where proposed.items[i].reviewOnly == true
+                && plan.review.items[i].reviewOnly != true {
+                proposed.items[i].contextualMatch = true
+            }
             let count = proposed.items.filter { $0.candidates.contains { $0.model != nil } }.count
             proposed.engine =
                 "\(engine) · \(count) fields matched by AI" + (plan.request.partial ? " · partial input" : "")

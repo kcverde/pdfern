@@ -78,6 +78,9 @@ struct ReviewItem: Identifiable, Codable, Equatable {
     var dateFormat: String?
     var reviewOnly: Bool?
     var inferredCaption: Bool?
+    var repeated: Bool?
+    var partialPostal: Bool?
+    var contextualMatch: Bool?
 
     var conflictReason: String {
         if manual { return "Check your manual edit before confirming." }
@@ -89,16 +92,18 @@ struct ReviewItem: Identifiable, Codable, Equatable {
         if Set(candidates.map { $0.value.lowercased() }).count > 1 {
             return "The sources suggest different answers. Choose the value for this form."
         }
-        if candidates.contains(where: { $0.model != nil }) { return "AI matched this value. Verify the source." }
-        if candidates.contains(where: { $0.contextual == true }) {
+        if contextualMatch == true || candidates.contains(where: {
+            $0.contextual == true || ($0.model != nil && LocalFacts.needsContext($0.excerpt))
+        }) {
             return "The source may describe another person or an earlier detail."
+        }
+        if partialPostal == true || (attribute == .region && candidates.first?.value.contains(where: \.isLetter) == false) {
+            return "Only a postal code was found. Check whether a state is needed."
         }
         if inferredCaption == true { return "The field was identified from its printed caption." }
         if overlay != nil { return "Check the detected field and its position on the page." }
-        if attribute == .region, candidates.first?.value.contains(where: \.isLetter) == false {
-            return "Only a postal code was found. Check whether a state is needed."
-        }
-        if reviewOnly == true { return "This field appears more than once. Check which entry belongs here." }
+        if repeated == true { return "This field appears more than once. Check which entry belongs here." }
+        if candidates.contains(where: { $0.model != nil }) { return "AI matched this value. Verify the source." }
         if candidates.contains(where: { $0.recognized == true }) {
             return "This value came from OCR. Compare it with the scanned page."
         }
@@ -135,7 +140,7 @@ struct ReviewItem: Identifiable, Codable, Equatable {
         guard let first = candidates.first else { return .missing }
         if reviewOnly == true { return .conflict }
         if candidates.contains(where: {
-            $0.model != nil || $0.uncertain || $0.value.caseInsensitiveCompare(first.value) != .orderedSame
+            $0.uncertain || $0.value.caseInsensitiveCompare(first.value) != .orderedSame
         }) {
             return .conflict
         }

@@ -298,7 +298,7 @@ private struct ReviewPanel: View {
                 if let message = editor.learningConfirmation {
                     Label(message, systemImage: "checkmark.circle")
                 }
-                if !editor.reviewIsCurrent {
+                if !editor.reviewIsCurrent && !review.pending.isEmpty {
                     if editor.vault.profile(review.profileID) != nil {
                         VStack(alignment: .leading) {
                             Label("Profile changed. Refresh to match locally without session files or instructions.",
@@ -315,7 +315,7 @@ private struct ReviewPanel: View {
                 let missing = review.items.filter { $0.state == .missing }.count
                 let confirmed = review.items.filter(\.confirmed).count
                 if review.pending.isEmpty {
-                    Text("All \(review.items.count) answers reviewed")
+                    Text(review.items.count == 1 ? "1 answer reviewed" : "All \(review.items.count) answers reviewed")
                 } else {
                     Text("\(review.ready.count) ready · \(review.exceptions.count - missing) to review · \(missing) missing")
                 }
@@ -349,17 +349,27 @@ private struct ReviewPanel: View {
                                 rows(review.ready, answers: answers)
                             }
                             if resolved > 0 {
-                                DisclosureGroup("Resolved (\(resolved))", isExpanded: $showResolved) {
+                                DisclosureGroup(isExpanded: $showResolved) {
                                     rows(review.items.filter { $0.confirmed || $0.skipped }, answers: answers)
-                                }.fontWeight(.medium)
+                                } label: {
+                                    Text("Resolved (\(resolved))").fontWeight(.medium)
+                                }
                             }
                         }
                     }.onChange(of: review.pending.isEmpty, initial: true) {
                         showResolved = review.pending.isEmpty
                     }.onChange(of: editor.selectedReviewID, initial: true) {
                         if let id = editor.selectedReviewID {
-                            if !review.pending.contains(where: { $0.id == id }) { showResolved = true }
-                            proxy.scrollTo(id, anchor: .top)
+                            if !showResolved && !review.pending.contains(where: { $0.id == id }) {
+                                showResolved = true
+                                Task {
+                                    await Task.yield()
+                                    guard editor.selectedReviewID == id, showResolved else { return }
+                                    proxy.scrollTo(id, anchor: .top)
+                                }
+                            } else {
+                                proxy.scrollTo(id, anchor: .top)
+                            }
                         }
                     }
                 }
@@ -421,7 +431,6 @@ private struct AnswerRow: View {
     private var value: String { item.formatted(input.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var canConfirm: Bool {
         !value.isEmpty && editor.fits(value, item)
-            && (editor.reviewIsCurrent || !item.candidates.contains { $0.value == value })
     }
 
     var body: some View {
@@ -491,7 +500,13 @@ private struct AnswerRow: View {
                 TextField("Enter answer", text: $input)
                     .accessibilityLabel("Answer for \(item.label)")
                     .focused($focused)
-                    .onAppear { if item.state == .missing { focused = true } }
+                    .task {
+                        await Task.yield()
+                        if !Task.isCancelled && item.state == .missing && editor.selectedReviewID == item.id {
+                            focused = true
+                        }
+                    }
+                    .onChange(of: editor.reviewIsCurrent) { editingSource = nil }
                     .onExitCommand { editor.escapeInspector() }
                     .onSubmit { if canConfirm { confirmInput() } }
                     .onChange(of: answer, initial: true) {
@@ -510,7 +525,7 @@ private struct AnswerRow: View {
         }
     }
     private func confirmInput() {
-        if let fact = item.candidates.first(where: { candidate in
+        if editor.reviewIsCurrent, let fact = item.candidates.first(where: { candidate in
             candidate.value == input && (editingSource.map { $0 == candidate.id } ?? (input == item.previewValue))
         }) {
             resolve(.source(fact.id))
@@ -547,7 +562,8 @@ private struct ProfileUpdates: View {
                                 set: { yes in
                                     if yes { approved.insert(item.id) } else { approved.remove(item.id) }
                                 }))
-                        let old = item.candidates.filter { !$0.temporary }.map { "\($0.value) (\($0.source))" }
+                        let old = item.candidates.filter { !$0.temporary && $0.id != item.chosen }
+                            .map { "\($0.value) (\($0.source))" }
                         Text("Previous · " + (old.isEmpty ? "No entry" : old.joined(separator: ", ")))
                             .foregroundStyle(.secondary)
                         if let answers = editor.draft?.answers {
