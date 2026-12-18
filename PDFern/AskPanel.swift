@@ -49,6 +49,10 @@ struct AskPanel: View {
                         Text(
                             "Requests may incur charges. Check your provider’s data retention policy before sending."
                         ).font(.caption)
+                    } else if provider == .device {
+                        Text(
+                            "On-device model works best for summarizing, translating and extracting facts. For calculations, unit conversions or complex reasoning, enable a cloud provider."
+                        ).font(.caption).foregroundStyle(.secondary)
                     }
                     Picker("Source", selection: $useSelection) {
                         Text("Pages").tag(false)

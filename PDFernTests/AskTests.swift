@@ -158,4 +158,32 @@ final class AskTests: XCTestCase {
         } catch AskError.offline {}
         XCTAssertEqual(created, 1)
     }
+
+    func testPromptDirectivesPreservedLineBreaksAndWhitespaceValidation() throws {
+        let cleaned = ReadingRequest.cleanText("  INGREDIENTS \r\n\r\n\r\n 1/4   cup\tflour \r\n 3 tbsp oil \n\n ")
+        XCTAssertEqual(cleaned, "INGREDIENTS\n\n1/4 cup flour\n3 tbsp oil")
+
+        let question = ReadingRequest(
+            provider: .device, model: "", action: .question, question: "ingredients in metric",
+            sources: [Passage(page: 1, text: cleaned)], coverage: "1 pages with text")
+        XCTAssertTrue(question.prompt.hasPrefix("Answer the user's question: ingredients in metric\n\n<sources>\n"))
+        XCTAssertFalse(question.prompt.contains("Ask a question"))
+        XCTAssertTrue(question.prompt.contains("[Page 1]\nINGREDIENTS\n\n1/4 cup flour\n3 tbsp oil"))
+
+        let translation = ReadingRequest(
+            provider: .openAI, model: "test", action: .translate, question: "Spanish",
+            sources: [Passage(page: 2, text: "Hello\nWorld")], coverage: "1 pages with text")
+        XCTAssertTrue(translation.prompt.hasPrefix("Translate the supplied pages into Spanish.\n\n<sources>\n"))
+
+        XCTAssertFalse(ReadingRequest.localInstructions.contains("Return only JSON"))
+        XCTAssertTrue(ReadingRequest.instructions.contains("Return only JSON"))
+
+        let replyAcrossLines =
+            #"{"answer":"30 g flour, 45 ml oil","citations":[{"page":1,"text":"1/4 cup flour 3 tbsp oil"}]}"#
+        XCTAssertEqual(try question.checked(replyAcrossLines).answer, "30 g flour, 45 ml oil")
+
+        let altered =
+            #"{"answer":"30 g flour","citations":[{"page":1,"text":"1/2 cup flour"}]}"#
+        XCTAssertThrowsError(try question.checked(altered))
+    }
 }
