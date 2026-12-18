@@ -106,6 +106,10 @@ enum Provider: String, CaseIterable {
         ]
     }
 
+    var hasSavedKey: Bool {
+        cloud && SecItemCopyMatching(keyQuery as CFDictionary, nil) == errSecSuccess
+    }
+
     func credential() throws -> String {
         var query = keyQuery
         query[kSecReturnData as String] = true

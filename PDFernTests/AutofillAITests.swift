@@ -22,6 +22,55 @@ final class AutofillAITests: XCTestCase {
         return (reader, editor, profile)
     }
 
+    func testAutofillModelsStaySeparateByProvider() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        AutofillSettings.saveModel("model-a", for: .openAI, defaults: defaults)
+        AutofillSettings.saveModel("model-b", for: .gemini, defaults: defaults)
+        AutofillSettings.saveModel("ignored", for: .device, defaults: defaults)
+        XCTAssertEqual(AutofillSettings.model(for: .openAI, defaults: defaults), "model-a")
+        XCTAssertEqual(AutofillSettings.model(for: .gemini, defaults: defaults), "model-b")
+        XCTAssertEqual(AutofillSettings.model(for: .anthropic, defaults: defaults), "")
+        XCTAssertEqual(AutofillSettings.model(for: .device, defaults: defaults), "")
+        XCTAssertFalse(Provider.device.hasSavedKey)
+        XCTAssertFalse(Provider.excerpts.hasSavedKey)
+    }
+
+    func testCloudGroupConsentKeepsUncheckedLinesOutOfPrompt() {
+        let file = ReferenceFile(
+            name: "ID · line 7.pdf", pages: [
+                .init(text: "first\nsecond", recognized: false), .init(text: "third", recognized: false),
+            ])
+        let request = AutofillRequest(
+            items: [], profile: Profile(name: "Demo", notes: "private\nnotes"), referenceIDs: [],
+            session: [file], note: "temporary")
+        let groups = request.sourceGroups
+        guard groups.count == 4 else { return XCTFail("Expected four source groups") }
+        XCTAssertEqual(groups.map(\.id), [
+            "Profile notes", "This form", "ID · line 7.pdf · page 1", "ID · line 7.pdf · page 2",
+        ])
+        var included = Set<Int>()
+        XCTAssertEqual(request.prompt(including: included), "Fields:\n\nSources:\n")
+        included.formUnion(groups[2].ids)
+        XCTAssertEqual(request.prompt(including: included), "Fields:\n\nSources:\n4 first\n5 second")
+        included = request.allIDs
+        included.subtract(groups[0].ids)
+        included.remove(5)
+        XCTAssertEqual(request.prompt(including: included), "Fields:\n\nSources:\n3 temporary\n4 first\n6 third")
+    }
+
+    func testSkippedAIReasonSurvivesOpeningReview() throws {
+        let (reader, editor, profile) = try fixture(notes: "")
+        defer { reader.close() }
+        let plan = try editor.prepareAutofill(profile: profile, referenceIDs: [], session: [], note: "")
+        XCTAssertNil(plan.localResult(for: .excerpts).review.engine)
+        let local = plan.localResult(for: .openAI)
+        XCTAssertEqual(local.review.engine, plan.localResult(for: .device).review.engine)
+        try editor.applyAutofill(local, matches: [], included: [], engine: nil)
+        XCTAssertTrue(editor.review?.engine?.hasPrefix("Basic matching · no source notes for AI") == true)
+    }
+
     func testNaturalNotesWithoutModel() throws {
         let (reader, editor, profile) = try fixture(notes: natural)
         defer { reader.close() }
