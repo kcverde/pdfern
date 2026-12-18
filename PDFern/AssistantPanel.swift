@@ -80,33 +80,35 @@ private struct ReferenceButton: View {
 private struct ProfileChooser: View {
     @Bindable var editor: Editor
     let editFields: (() -> Void)?
-    @State private var selected: UUID?
-    @State private var references = Set<UUID>()
-    @State private var session: [ReferenceFile] = []
-    @State private var note = ""
+    @State private var sessionExpanded = false
     @State private var editing: Profile?
     @State private var busy = false
     @State private var processing = false
-    private var profile: Profile? { editor.vault.profile(selected) }
+    private var profile: Profile? { editor.vault.profile(editor.autofillSetup.selectedProfileID) }
 
     var body: some View {
+        let setup = editor.autofillSetup
+        let references = setup.selectedReferenceIDs
+        let session = setup.sessionFiles
+        let note = setup.oneOffNote
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if editor.review != nil {
+                    Button("Back to Review", systemImage: "chevron.backward") { editor.openInspector(.review) }
+                        .disabled(processing || busy)
+                }
                 AutofillGuide(editor: editor, editFields: editFields).disabled(processing || busy)
-                TodayActions(editor: editor).disabled(processing || busy)
                 if editor.vault.profiles.isEmpty {
                     Text("Create a profile with your details to get started. Profiles stay on this Mac.")
                         .font(.callout)
                 } else {
-                    Picker("Profile", selection: $selected) {
+                    Picker("Profile", selection: Binding(
+                        get: { editor.autofillSetup.selectedProfileID },
+                        set: { editor.autofillSetup.select(editor.vault.profile($0)) }
+                    )) {
                         Text("Choose a profile…").tag(nil as UUID?)
                         ForEach(editor.vault.profiles) { person in Text(person.name).tag(Optional(person.id)) }
                     }.disabled(busy || processing)
-                        .onChange(of: selected) {
-                            references = []
-                            session = []
-                            note = ""
-                        }
                 }
                 HStack {
                     Button("New Profile…") { editing = Profile() }
@@ -114,46 +116,55 @@ private struct ProfileChooser: View {
                 }.disabled(busy || processing)
                 if let profile {
                     Divider()
-                    DisclosureGroup("Supporting documents and notes") {
-                        VStack(alignment: .leading, spacing: 10) {
+                    if !profile.references.isEmpty {
+                        Text("Profile references").font(.headline)
+                        VStack(alignment: .leading, spacing: 6) {
                             ForEach(profile.references) { ref in
-                                Toggle(
-                                    ref.name,
-                                    isOn: Binding(
-                                        get: { references.contains(ref.id) },
-                                        set: { include in
-                                            if include {
-                                                references.insert(ref.id)
-                                            } else {
-                                                references.remove(ref.id)
-                                            }
-                                        }))
+                                Toggle(ref.name, isOn: Binding(
+                                    get: { editor.autofillSetup.selectedReferenceIDs.contains(ref.id) },
+                                    set: { include in
+                                        if include {
+                                            editor.autofillSetup.selectedReferenceIDs.insert(ref.id)
+                                        } else {
+                                            editor.autofillSetup.selectedReferenceIDs.remove(ref.id)
+                                        }
+                                    }
+                                ))
                             }
+                        }.toggleStyle(.checkbox).disabled(processing || busy)
+                    }
+                    DisclosureGroup("Session files & one-off notes", isExpanded: $sessionExpanded) {
+                        VStack(alignment: .leading, spacing: 10) {
                             ForEach(session) { file in
                                 HStack {
                                     Text(file.name).lineLimit(1)
                                     Spacer()
                                     Button("Remove", systemImage: "xmark") {
-                                        session.removeAll { $0.id == file.id }
+                                        editor.autofillSetup.sessionFiles.removeAll { $0.id == file.id }
                                     }
                                     .labelStyle(.iconOnly)
                                 }
                             }
-                            ReferenceButton(title: "Add for This Session…", files: $session, busy: $busy)
+                            ReferenceButton(
+                                title: "Add for This Session…", files: $editor.autofillSetup.sessionFiles,
+                                busy: $busy)
                             Text("Only accepted values from session files are saved in this draft.").font(
                                 .caption
                             )
                             .foregroundStyle(.secondary)
-                            TextField("One-off facts, e.g. My plate is ABC 123.", text: $note, axis: .vertical)
-                                .lineLimit(2...5)
+                            TextField(
+                                "One-off facts, e.g. My plate is ABC 123.",
+                                text: $editor.autofillSetup.oneOffNote, axis: .vertical
+                            ).lineLimit(2...5)
                         }.padding(.top, 8)
                     }.disabled(processing || busy)
-                    if !references.isEmpty || !session.isEmpty || !note.isEmpty {
-                        Text(
-                            "\(references.count + session.count) supporting files"
-                                + (note.isEmpty ? "" : " · one-off note included")
-                        )
-                        .font(.callout).foregroundStyle(.secondary)
+                    let count = references.count + session.count
+                    if count > 0 {
+                        let files = count == 1 ? "1 supporting file" : "\(count) supporting files"
+                        Text(note.isEmpty ? files : files + " · one-off note included")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if !note.isEmpty {
+                        Text("One-off note included").font(.callout).foregroundStyle(.secondary)
                     }
                     if editor.review != nil {
                         Text("Running Autofill again replaces previous automatic answers. Manual entries stay.")
@@ -168,12 +179,15 @@ private struct ProfileChooser: View {
                     )
                     .disabled(busy)
                 }
+                TodayActions(editor: editor).disabled(processing || busy)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
-        }.sheet(item: $editing) { item in
+        }
+        .onAppear { sessionExpanded = !session.isEmpty || !note.isEmpty }
+        .onChange(of: profile?.revision) { editor.autofillSetup.select(profile) }
+        .sheet(item: $editing) { item in
             ProfileSheet(vault: editor.vault, profile: item, creating: editor.vault.profile(item.id) == nil) {
                 id in
-                selected = id
-                references = []
+                editor.autofillSetup.select(editor.vault.profile(id))
             }
         }
     }
@@ -185,9 +199,27 @@ private struct ProfileSheet: View {
     let creating: Bool
     let saved: (UUID?) -> Void
     @State private var busy = false
+    @State private var noteAttributes = Set<Attribute>()
+    @State private var referenceAttributes = Set<Attribute>()
     @State private var deleting = false
     @State private var issue: String?
     @Environment(\.dismiss) private var dismiss
+
+    private var recognition: String {
+        let recognized = noteAttributes.union(referenceAttributes)
+        let matches = Attribute.allCases.filter { recognized.contains($0) }
+        return matches.isEmpty
+            ? "No structured facts recognized yet. Use “Label: value” lines or AI matching."
+            : "Recognized locally: " + matches.map(\.rawValue).joined(separator: ", ")
+    }
+
+    private nonisolated static func attributes(notes: String = "", references: [ReferenceFile] = []) async
+        -> Set<Attribute>
+    {
+        let facts = LocalFacts.collect(
+            Profile(name: "", notes: notes), references: references, session: [], note: "")
+        return Set(facts.keys)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -200,30 +232,48 @@ private struct ProfileSheet: View {
             .foregroundStyle(.secondary).font(.callout)
             TextEditor(text: $profile.notes).accessibilityLabel("Profile notes").font(.body).frame(height: 150)
                 .border(.quaternary)
-            Text("Reference text is extracted on this Mac and encrypted with your notes.").font(.caption)
-            ScrollView {
-                VStack(alignment: .leading) {
-                    ForEach(profile.references) { ref in
-                        DisclosureGroup(ref.name) {
-                            ForEach(ref.pages.indices, id: \.self) { i in
-                                Text("Page \(i+1)").bold()
-                                Text(ref.pages[i].text).textSelection(.enabled).frame(
-                                    maxWidth: .infinity, alignment: .leading)
-                            }
-                            Button("Remove Reference") { profile.references.removeAll { $0.id == ref.id } }
-                        }
-                    }
-                    ForEach(profile.signatures) { art in
-                        HStack {
-                            SignatureThumbnail(art: art).frame(width: 128, height: 32)
-                            Text(art.signer)
-                            Spacer()
-                            Button("Remove") { profile.signatures.removeAll { $0.id == art.id } }
-                        }
-                    }
+            Text(recognition).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .task(id: profile.notes) {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    let attributes = await Self.attributes(notes: profile.notes)
+                    if !Task.isCancelled { noteAttributes = attributes }
                 }
-            }.frame(maxHeight: 120)
+                .task(id: profile.references.map(\.id)) {
+                    let attributes = await Self.attributes(references: profile.references)
+                    if !Task.isCancelled { referenceAttributes = attributes }
+                }
+            Text("References").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Reference text is extracted on this Mac and encrypted with your notes.").font(.caption)
             ReferenceButton(title: "Attach PDF or Image…", files: $profile.references, busy: $busy)
+            if !profile.references.isEmpty || !profile.signatures.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(profile.references) { ref in
+                            DisclosureGroup(ref.name) {
+                                ForEach(ref.pages.indices, id: \.self) { i in
+                                    Text("Page \(i+1)").bold()
+                                    Text(ref.pages[i].text).textSelection(.enabled).frame(
+                                        maxWidth: .infinity, alignment: .leading)
+                                }
+                                Button("Remove Reference") { profile.references.removeAll { $0.id == ref.id } }
+                            }
+                        }
+                        if !profile.signatures.isEmpty {
+                            Text("Saved signatures").font(.headline).accessibilityAddTraits(.isHeader)
+                        }
+                        ForEach(profile.signatures) { art in
+                            HStack {
+                                SignatureThumbnail(art: art).frame(width: 128, height: 32)
+                                Text(art.signer)
+                                Spacer()
+                                Button("Remove") { profile.signatures.removeAll { $0.id == art.id } }
+                            }
+                        }
+                    }
+                }.frame(maxHeight: 120)
+            }
             if let issue { Text(issue).foregroundStyle(.red) }
             HStack {
                 if !creating {

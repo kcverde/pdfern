@@ -190,11 +190,21 @@ extension ReadinessTests {
         reader.view.cancelOperation(nil)
         XCTAssertNil(editor.inspector)
         editor.openInspector(.setup)
+        editor.autofillSetup.oneOffNote = "This form only"
         reader.adjustFields()
+        XCTAssertTrue(reader.returnToAutofill)
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(reader.panel, .scan)
         XCTAssertTrue(editor.showing)
         XCTAssertFalse(reader.requestedFieldTools)
+        reader.backToAutofill()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertNil(reader.panel)
+        XCTAssertFalse(reader.returnToAutofill)
+        XCTAssertFalse(editor.showing)
+        XCTAssertEqual(editor.inspector, .setup)
+        XCTAssertEqual(editor.autofillSetup.selectedProfileID, profile.id)
+        XCTAssertEqual(editor.autofillSetup.oneOffNote, "This form only")
         XCTAssertTrue(editor.flush())
     }
 

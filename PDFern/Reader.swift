@@ -138,6 +138,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     var panel: Panel? {
         didSet {
             if oldValue == .scan && panel != .scan {
+                returnToAutofill = false
                 requestedFieldTools = false
                 editor?.leaveFieldTools()
                 clearRecognitionMark()
@@ -314,12 +315,20 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         focusSearch += 1
     }
 
+    private(set) var returnToAutofill = false
     var requestedFieldTools = false
     func adjustFields() {
         guard let editor, !editor.hasRedactions, scans?.pages[pageNumber - 1] != nil else { return }
+        returnToAutofill = editor.inspector == .setup
         editor.inspector = nil
         panel = .scan
         requestedFieldTools = true
+    }
+
+    func backToAutofill() {
+        guard returnToAutofill else { return }
+        panel = nil
+        editor?.openInspector(.setup)
     }
 
     func toggleScan() {

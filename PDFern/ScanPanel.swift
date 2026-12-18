@@ -13,6 +13,10 @@ struct ScanPanel: View {
                 Spacer()
                 Button("Done") { dismiss() }.buttonStyle(.borderless)
             }
+            if reader.returnToAutofill {
+                Button("Back to Autofill", systemImage: "chevron.backward", action: reader.backToAutofill)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             Picker("Page tools", selection: $fields) {
                 Text("Text").tag(false)
                 if reader.editor?.hasRedactions == false { Text("Fields").tag(true) }

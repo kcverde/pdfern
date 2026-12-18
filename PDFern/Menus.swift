@@ -203,7 +203,7 @@ extension Application: NSMenuItemValidation {
             if reader.editor?.showing == false { reader.editor?.toggle() }
         case .review: reader.editor?.openInspector(.review)
         case .sign: reader.editor?.openInspector(.sign)
-        case .autofill: reader.editor?.openInspector(.setup)
+        case .autofill: reader.editor?.openAutofill()
         case .redact: reader.editor?.openInspector(.redact)
         case .markup: reader.editor?.openInspector(.markup)
         case .organize: reader.organize(beside: current?.available.first { $0 !== reader })

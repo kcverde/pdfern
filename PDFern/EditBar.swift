@@ -101,9 +101,14 @@ struct EditTools: View {
             editor.toggle()
         }
         .help("Fill a text field or place text on a page (⇧⌘F)").disabled(editor.hasRedactions)
-        Button("Autofill") { editor.openInspector(.setup) }
-            .accessibilityHint("Choose a profile to suggest answers. Command 7.")
-            .fixedSize().help("Suggest answers from a profile (⌘7)").disabled(editor.hasRedactions)
+        Button("Autofill") { editor.openAutofill() }
+            .accessibilityHint(
+                editor.review == nil
+                    ? "Choose a profile to suggest answers. Command 7."
+                    : "Open saved answer review. Command 7.")
+            .fixedSize()
+            .help(editor.review == nil ? "Suggest answers from a profile (⌘7)" : "Review Autofill answers (⌘7)")
+            .disabled(editor.hasRedactions)
         Button("Sign", systemImage: "signature") { editor.openInspector(.sign) }
             .labelStyle(.iconOnly).accessibilityLabel("Sign document").help("Sign document (⇧⌘S)").disabled(
                 editor.hasRedactions)
