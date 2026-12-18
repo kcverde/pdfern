@@ -8,7 +8,7 @@ struct AutofillControls: View {
     let note: String
     @Binding var processing: Bool
     @Bindable private var cloud = CloudAccess.shared
-    @State private var preferredProvider = AutofillSettings.preferredProvider
+    @State private var preferredProvider = AutofillSettings.preferredProvider()
     @State private var expanded = false
     @State private var savedKey = false
 
@@ -80,7 +80,12 @@ struct AutofillControls: View {
         .font(.callout)
         .onChange(of: processing) { if processing { editor.announce("Matching form fields") } }
         .onChange(of: status) { if !status.isEmpty { editor.announce(status) } }
-        .onChange(of: preferredProvider) { AutofillSettings.preferredProvider = preferredProvider }
+        .onChange(of: cloud.enabled, initial: true) { wasEnabled, enabled in
+            guard !enabled, preferredProvider.cloud else { return }
+            if wasEnabled { expanded = true }
+            preferredProvider = provider
+        }
+        .onChange(of: preferredProvider) { AutofillSettings.saveProvider(preferredProvider) }
         .onChange(of: provider, initial: true) {
             cancel()
             key = ""
@@ -236,12 +241,13 @@ struct AutofillControls: View {
 
 enum AutofillSettings {
     // New forms inherit the last choice without switching engines in other open windows.
-    static var preferredProvider: Provider {
-        get {
-            UserDefaults.standard.string(forKey: "autofill.provider").flatMap(Provider.init(rawValue:))
-                ?? (AutofillRequest.deviceAvailable ? .device : .excerpts)
-        }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "autofill.provider") }
+    static func preferredProvider(defaults: UserDefaults = .standard) -> Provider {
+        defaults.string(forKey: "autofill.provider").flatMap(Provider.init(rawValue:))
+            ?? (AutofillRequest.deviceAvailable ? .device : .excerpts)
+    }
+
+    static func saveProvider(_ provider: Provider, defaults: UserDefaults = .standard) {
+        defaults.set(provider.rawValue, forKey: "autofill.provider")
     }
 
     static func model(for provider: Provider, defaults: UserDefaults = .standard) -> String {
@@ -267,9 +273,25 @@ extension Editor.AutofillPlan {
     }
 }
 
+extension AutofillRequest.Source {
+    private var lineSeparator: Range<String.Index>? { label.range(of: " · line ", options: .backwards) }
+
+    var origin: String {
+        guard let lineSeparator else { return label }
+        return String(label[..<lineSeparator.lowerBound])
+    }
+
+    var lineNumber: Int? {
+        guard let lineSeparator else { return nil }
+        return Int(label[lineSeparator.upperBound...])
+    }
+}
+
 extension AutofillRequest {
     struct SourceGroup: Identifiable {
-        let id: String
+        let id: Int
+        let title: String
+        let temporary: Bool
         var lines: [Source]
         var ids: Set<Int> { Set(lines.map(\.id)) }
     }
@@ -277,12 +299,16 @@ extension AutofillRequest {
     var sourceGroups: [SourceGroup] {
         var groups: [SourceGroup] = []
         for line in sources {
-            let end = line.label.range(of: " · line ", options: .backwards)?.lowerBound ?? line.label.endIndex
-            let origin = String(line.label[..<end])
-            if let index = groups.firstIndex(where: { $0.id == origin }) {
-                groups[index].lines.append(line)
+            let origin = line.origin
+            // A line-number restart can also mark adjacent same-named, single-page files.
+            if let last = groups.indices.last, groups[last].title == origin,
+                groups[last].temporary == line.temporary,
+                let previous = groups[last].lines.last?.lineNumber, let number = line.lineNumber,
+                number > previous
+            {
+                groups[last].lines.append(line)
             } else {
-                groups.append(SourceGroup(id: origin, lines: [line]))
+                groups.append(SourceGroup(id: line.id, title: origin, temporary: line.temporary, lines: [line]))
             }
         }
         return groups
@@ -326,15 +352,19 @@ private struct CloudPreview: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(request.sourceGroups) { group in
                         Toggle(sources: group.lines.map { selection($0.id) }, isOn: \.self) {
-                            Text(verbatim: group.id).font(.headline)
-                            Text("\(included.intersection(group.ids).count) of \(group.lines.count)")
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text(verbatim: group.title).font(.headline)
+                                if group.temporary { Text("Session only").foregroundStyle(.secondary) }
+                                Text("\(included.intersection(group.ids).count) of \(group.lines.count)")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         ForEach(group.lines) { source in
                             Toggle(isOn: selection(source.id)) {
                                 VStack(alignment: .leading) {
-                                    Text(verbatim: String(source.label.dropFirst(group.id.count + " · ".count)).capitalized)
-                                        .font(.caption).foregroundStyle(.secondary)
+                                    if let number = source.lineNumber {
+                                        Text("Line \(number)").font(.caption).foregroundStyle(.secondary)
+                                    }
                                     Text(verbatim: source.text).fixedSize(horizontal: false, vertical: true)
                                 }
                             }.padding(.leading, 20)
