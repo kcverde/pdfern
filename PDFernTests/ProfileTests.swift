@@ -38,6 +38,67 @@ final class ProfileTests: XCTestCase {
             art: try .typed("Maya Chen"), page: 0, bounds: CGRect(x: 45, y: 85, width: 144, height: 36))
     }
 
+    func testRefreshPreservesCommittedTypingAndSkips() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        var profile = try vault.save(Profile(name: "Maya", notes: notes, references: [old]), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: profile, referenceIDs: [old.id])
+        try editor.resolve("plate", .skip)
+        editor.select(.field("fullName"))
+        editor.update("Canceled")
+        editor.finish(cancel: true)
+        XCTAssertEqual(editor.proposal("fullName"), "Maya Chen")
+        editor.select(.field("fullName"))
+        editor.update("Manual")
+        editor.finish()
+        let item = try XCTUnwrap(editor.review?.items.first { $0.id == "fullName" })
+        XCTAssertTrue(item.confirmed && item.manual)
+        XCTAssertNil(item.chosen)
+        XCTAssertFalse(editor.fits(String(repeating: "W", count: 200), item))
+        profile.notes = "Email: changed@example.org"
+        try vault.save(profile)
+        XCTAssertFalse(editor.reviewIsCurrent)
+        try editor.refreshAutofill()
+        XCTAssertTrue(editor.reviewIsCurrent)
+        XCTAssertEqual(editor.proposal("email"), "changed@example.org")
+        XCTAssertEqual(editor.proposal("street"), "18 Alder Road")
+        XCTAssertEqual(editor.draft?.answers.fields["fullName"], "Manual")
+        XCTAssertEqual(editor.review?.items.first { $0.id == "plate" }?.state, .skipped)
+    }
+
+    func testLearningAppendsOnlyApprovedFactsWithOneSeparator() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        for prefix in ["", "Existing notes\n"] {
+            let profile = try vault.save(Profile(name: "Maya", notes: prefix), creating: true)
+            try editor.propose(profile: profile, referenceIDs: [])
+            for item in try XCTUnwrap(editor.review?.pending) {
+                try editor.resolve(item.id, .skip)
+            }
+            try editor.resolve("plate", .manual("ABC 123"))
+            try editor.resolve("city", .manual("Portland"))
+            try editor.learn(["plate"])
+            XCTAssertEqual(vault.profile(profile.id)?.notes, prefix + "License plate: ABC 123")
+            XCTAssertEqual(editor.learningConfirmation, "Appended 1 fact to Maya.")
+        }
+    }
+
+    func testCombinedRegionRequiresReviewAndUniqueComponents() throws {
+        let profile = Profile(name: "Maya", notes: "State: OR")
+        let facts = LocalFacts.collect(profile, references: [], session: [], note: "ZIP: 97205")
+        let region = try XCTUnwrap(facts[.region]?.first)
+        XCTAssertEqual(region.value, "OR 97205")
+        XCTAssertTrue(region.uncertain && region.temporary)
+        let ambiguous = LocalFacts.collect(profile, references: [], session: [], note: "State: WA\nZIP: 97205")
+        XCTAssertNil(ambiguous[.region])
+    }
+
     func testReviewAndSignatureLifecycle() throws {
         let url = try fixture()
         let bytes = try Data(contentsOf: url)
@@ -70,9 +131,14 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(editor.draft?.answers.fields.count, 0)
         editor.undo(redo: true)
         let street = try XCTUnwrap(review.items.first { $0.id == "street" })
+        var corroborated = try XCTUnwrap(review.ready.first)
+        corroborated.candidates[0].model = "Fixture"
+        XCTAssertEqual(corroborated.state, .conflict)
         XCTAssertEqual(street.candidates.map(\.value), ["42 Cedar Lane", "18 Alder Road"])
         try editor.resolve("street", .source(street.candidates[0].id))
+        XCTAssertEqual(editor.selectedReviewID, "plate")
         try editor.resolve("plate", .manual("ABC 123"))
+        XCTAssertNil(editor.selectedReviewID)
         XCTAssertTrue(editor.review?.pending.isEmpty == true)
         XCTAssertEqual(editor.learningItems.map(\.id), ["plate"])
         XCTAssertEqual(vault.profile(profile.id)?.notes, notes)
@@ -356,7 +422,7 @@ final class ProfileTests: XCTestCase {
         try restored.propose(profile: profile, referenceIDs: [])
         XCTAssertNil(restored.draft?.answers.fields["street"])
         XCTAssertEqual(restored.proposal("street"), "42 Cedar Lane")
-        XCTAssertFalse(restored.review?.items.first { $0.id == "fullName" }?.confirmed ?? true)
+        XCTAssertEqual(restored.review?.items.first { $0.id == "fullName" }?.confirmed, true)
         XCTAssertThrowsError(try restored.resolve("street", .source(oldFact.id)))
         var edited = profile
         edited.name = "Unsaved name"

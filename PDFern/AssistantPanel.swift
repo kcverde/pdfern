@@ -274,6 +274,18 @@ extension ColorScheme {
 private struct ReviewPanel: View {
     @Bindable var editor: Editor
     @Environment(\.colorScheme) private var scheme
+    @State private var showResolved = false
+
+    private func rows(_ items: [ReviewItem], answers: Answers) -> some View {
+        ForEach(items) { item in
+            AnswerRow(
+                editor: editor, item: item,
+                answer: editor.proposal(item.id) ?? item.value(in: answers)
+            ).id(item.id)
+            Divider()
+        }
+    }
+
     var body: some View {
         if let review = editor.review, let answers = editor.draft?.answers {
             VStack(alignment: .leading, spacing: 10) {
@@ -283,15 +295,30 @@ private struct ReviewPanel: View {
                     Button("Run Autofill Again…") { editor.openInspector(.setup) }
                 }
                 Text(review.engine ?? "Basic matching").font(.caption).foregroundStyle(.secondary)
-                if !editor.reviewIsCurrent && !review.pending.isEmpty {
-                    Text("Profile changed. Refresh Autofill before using these sources.").foregroundStyle(
-                        scheme.reviewWarning)
+                if let message = editor.learningConfirmation {
+                    Label(message, systemImage: "checkmark.circle")
+                }
+                if !editor.reviewIsCurrent {
+                    if editor.vault.profile(review.profileID) != nil {
+                        VStack(alignment: .leading) {
+                            Label("Profile changed. Refresh to match locally without session files or instructions.",
+                                  systemImage: "exclamationmark.triangle").foregroundStyle(scheme.reviewWarning)
+                            Button("Refresh Autofill") {
+                                do { try editor.refreshAutofill() } catch { editor.message = error.localizedDescription }
+                            }.disabled(!editor.canStartMatching)
+                        }
+                    } else {
+                        Text("Profile unavailable. Choose another profile to run Autofill.").foregroundStyle(
+                            scheme.reviewWarning)
+                    }
                 }
                 let missing = review.items.filter { $0.state == .missing }.count
                 let confirmed = review.items.filter(\.confirmed).count
-                Text(
-                    "\(review.ready.count) ready · \(review.exceptions.count - missing) to review · \(missing) missing"
-                )
+                if review.pending.isEmpty {
+                    Text("All \(review.items.count) answers reviewed")
+                } else {
+                    Text("\(review.ready.count) ready · \(review.exceptions.count - missing) to review · \(missing) missing")
+                }
                 let resolved = review.items.count - review.pending.count
                 ProgressView(value: Double(resolved), total: Double(max(1, review.items.count)))
                     .accessibilityLabel("Answers reviewed")
@@ -313,19 +340,27 @@ private struct ReviewPanel: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             TodayActions(editor: editor)
-                            ForEach(
-                                review.exceptions + review.ready
-                                    + review.items.filter { $0.confirmed || $0.skipped }
-                            ) { item in
-                                AnswerRow(
-                                    editor: editor, item: item,
-                                    answer: editor.proposal(item.id) ?? item.value(in: answers)
-                                ).id(item.id)
-                                Divider()
+                            if !review.exceptions.isEmpty {
+                                Text("Needs attention").font(.headline).accessibilityAddTraits(.isHeader)
+                                rows(review.exceptions, answers: answers)
+                            }
+                            if !review.ready.isEmpty {
+                                Text("Ready").font(.headline).accessibilityAddTraits(.isHeader)
+                                rows(review.ready, answers: answers)
+                            }
+                            if resolved > 0 {
+                                DisclosureGroup("Resolved (\(resolved))", isExpanded: $showResolved) {
+                                    rows(review.items.filter { $0.confirmed || $0.skipped }, answers: answers)
+                                }.fontWeight(.medium)
                             }
                         }
-                    }.onChange(of: editor.selectedReviewID) {
-                        if let id = editor.selectedReviewID { proxy.scrollTo(id, anchor: .top) }
+                    }.onChange(of: review.pending.isEmpty, initial: true) {
+                        showResolved = review.pending.isEmpty
+                    }.onChange(of: editor.selectedReviewID, initial: true) {
+                        if let id = editor.selectedReviewID {
+                            if !review.pending.contains(where: { $0.id == id }) { showResolved = true }
+                            proxy.scrollTo(id, anchor: .top)
+                        }
                     }
                 }
                 if !review.ready.isEmpty {
@@ -340,7 +375,17 @@ private struct ReviewPanel: View {
                     if !editor.learningItems.isEmpty {
                         Button("Review Profile Updates…") { editor.inspector = .learn }
                     }
-                    Button("Sign…") { editor.openInspector(.sign) }
+                    if editor.requiredBlanks > 0 {
+                        Label("Required fields left blank: \(editor.requiredBlanks). Complete them before signing or export a draft.",
+                              systemImage: "exclamationmark.triangle").foregroundStyle(scheme.reviewWarning)
+                    }
+                    HStack {
+                        Button("Sign…") { editor.openInspector(.sign) }
+                        Menu("Export…") {
+                            Button("Editable PDF…") { editor.export(.editable) }
+                            Button("Flattened PDF…") { editor.export(.flat) }
+                        }.disabled(editor.hasRedactions || editor.exporting || editor.overflow)
+                    }
                 }
             }.padding(14)
         } else {
@@ -357,6 +402,28 @@ private struct AnswerRow: View {
     @State private var input = ""
     @Environment(\.colorScheme) private var scheme
 
+    @FocusState private var focused: Bool
+    @State private var editingSource: UUID?
+
+    private var status: (symbol: String, color: Color) {
+        switch item.state {
+        case .conflict: return ("exclamationmark.triangle", scheme.reviewWarning)
+        case .missing: return ("circle.dashed", .secondary)
+        case .skipped: return ("minus.circle", .secondary)
+        case .ready, .confirmed:
+            let green = scheme == .dark
+                ? Color(red: 113 / 255, green: 212 / 255, blue: 184 / 255)
+                : Color(red: 25 / 255, green: 121 / 255, blue: 92 / 255)
+            return (item.confirmed ? "checkmark.circle.fill" : "checkmark.circle", green)
+        }
+    }
+
+    private var value: String { item.formatted(input.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    private var canConfirm: Bool {
+        !value.isEmpty && editor.fits(value, item)
+            && (editor.reviewIsCurrent || !item.candidates.contains { $0.value == value })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Button {
@@ -371,8 +438,8 @@ private struct AnswerRow: View {
                         .font(.caption).accessibilityHidden(true)
                     Text(item.label).fontWeight(.medium)
                     Spacer()
-                    Text(item.state.rawValue).font(.caption).foregroundStyle(
-                        item.state == .conflict ? scheme.reviewWarning : .secondary)
+                    Label(item.state.rawValue, systemImage: status.symbol).font(.caption)
+                        .foregroundStyle(status.color)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityLabel("\(item.label), page \(item.page+1)" + (item.required ? ", required" : ""))
@@ -388,21 +455,7 @@ private struct AnswerRow: View {
                 Text("Page \(item.page+1)" + (item.required ? " · Required" : "")).font(.caption)
                 if let format = item.dateFormat { Text("Requested format · \(format)").font(.caption) }
                 if item.state == .conflict {
-                    if item.attribute == .birth,
-                        item.candidates.contains(where: { first in
-                            item.candidates.contains {
-                                $0.source == first.source && $0.excerpt == first.excerpt
-                                    && $0.value != first.value
-                            }
-                        })
-                    {
-                        Text("The day and month could be reversed. Choose the correct date.").font(.callout)
-                    } else {
-                        Text(
-                            item.manual ? "Confirm your edit." : "Check the sources and field before choosing."
-                        )
-                        .font(.callout)
-                    }
+                    Text(item.conflictReason).font(.callout)
                 }
                 ForEach(item.candidates) { fact in
                     VStack(alignment: .leading, spacing: 4) {
@@ -410,39 +463,56 @@ private struct AnswerRow: View {
                         if let model = fact.model {
                             Label(model, systemImage: "sparkles").font(.caption)
                         }
-                        if item.attribute == .region && !fact.value.contains(where: \.isLetter) {
-                            Text("Postal code only. Check whether a state is needed.").font(.caption)
-                                .foregroundStyle(scheme.reviewWarning)
-                        }
                         Text(fact.excerpt).textSelection(.enabled).font(.callout)
-                        if item.candidates.count > 1 || item.previewValue == nil || input != fact.value {
-                            Button(item.chosen == fact.id ? "Selected · \(fact.value)" : "Use \(fact.value)") {
-                                resolve(.source(fact.id))
+                        let fits = editor.fits(fact.value, item)
+                        if !fits {
+                            Label("Too long for this field — edit below to shorten", systemImage: "exclamationmark.triangle")
+                                .font(.callout).foregroundStyle(scheme.reviewWarning)
+                        }
+                        if !fits || item.candidates.count > 1 || item.previewValue == nil || input != fact.value {
+                            HStack {
+                                if fits {
+                                    Button(item.chosen == fact.id ? "Selected · \(fact.value)" : "Use \(fact.value)") {
+                                        resolve(.source(fact.id))
+                                    }
+                                } else {
+                                    Text(verbatim: fact.value).textSelection(.enabled)
+                                }
+                                Button("Edit") {
+                                    editingSource = fact.id
+                                    input = fact.value
+                                    focused = true
+                                }.accessibilityLabel("Edit \(fact.value)")
                             }.disabled(!editor.reviewIsCurrent)
                         }
                     }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(
                         .quaternary, in: RoundedRectangle(cornerRadius: 7))
                 }
-                TextField("Enter answer", text: $input).accessibilityLabel("Answer for \(item.label)").onSubmit
-                {
-                    if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        confirmInput()
+                TextField("Enter answer", text: $input)
+                    .accessibilityLabel("Answer for \(item.label)")
+                    .focused($focused)
+                    .onAppear { if item.state == .missing { focused = true } }
+                    .onExitCommand { editor.escapeInspector() }
+                    .onSubmit { if canConfirm { confirmInput() } }
+                    .onChange(of: answer, initial: true) {
+                        editingSource = nil
+                        input = answer
                     }
+                if !value.isEmpty && !editor.fits(value, item) {
+                    Label("Shorten your answer to fit this field.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(scheme.reviewWarning)
                 }
-                .onChange(of: answer, initial: true) { input = answer }
                 HStack {
-                    Button("Confirm") { confirmInput() }.buttonStyle(.borderedProminent).disabled(
-                        input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || (!editor.reviewIsCurrent && input == item.previewValue))
+                    Button("Confirm") { confirmInput() }.buttonStyle(.borderedProminent).disabled(!canConfirm)
                     Button(item.required ? "Skip for draft" : "Leave blank") { resolve(.skip) }
                 }
             }
         }
     }
     private func confirmInput() {
-        if let value = item.previewValue, input == value,
-            let fact = item.candidates.first(where: { $0.value == value })
-        {
+        if let fact = item.candidates.first(where: { candidate in
+            candidate.value == input && (editingSource.map { $0 == candidate.id } ?? (input == item.previewValue))
+        }) {
             resolve(.source(fact.id))
         } else {
             resolve(.manual(input))
@@ -462,6 +532,11 @@ private struct ProfileUpdates: View {
             Text(
                 "Append only the checked facts to \(editor.review?.name ?? "this profile"). Existing notes stay unchanged. Unchecked updates will be skipped."
             )
+            let ids = Set(editor.learningItems.map(\.id))
+            if ids.count > 1 {
+                let all = ids.isSubset(of: approved)
+                Button(all ? "Deselect All" : "Select All") { approved = all ? [] : ids }
+            }
             ScrollView {
                 ForEach(editor.learningItems) { item in
                     VStack(alignment: .leading) {
@@ -472,7 +547,7 @@ private struct ProfileUpdates: View {
                                 set: { yes in
                                     if yes { approved.insert(item.id) } else { approved.remove(item.id) }
                                 }))
-                        let old = item.candidates.filter { $0.source.hasPrefix("Profile notes") }.map(\.value)
+                        let old = item.candidates.filter { !$0.temporary }.map { "\($0.value) (\($0.source))" }
                         Text("Previous · " + (old.isEmpty ? "No entry" : old.joined(separator: ", ")))
                             .foregroundStyle(.secondary)
                         if let answers = editor.draft?.answers {

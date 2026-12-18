@@ -55,9 +55,11 @@ struct EditBar: View {
                 if !editor.showing { Spacer() }
                 if editor.hasRedactions {
                     Button("Review \(editor.pendingRegionLabel)") { editor.openInspector(.redact) }
-                } else if editor.review != nil {
-                    Button("Review", systemImage: "checklist") { editor.openInspector(.review) }
-                        .help("Review saved answers (⇧⌘R)")
+                } else if let review = editor.review {
+                    let count = review.pending.count
+                    Button(count == 0 ? "Reviewed" : "Review (\(count))", systemImage: "checklist") {
+                        editor.openInspector(.review)
+                    }.help("Review saved answers (⇧⌘R)")
                 }
                 if editor.saveFailed {
                     Button("Retry Save") { editor.flush() }
