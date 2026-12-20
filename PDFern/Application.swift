@@ -149,8 +149,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 } catch {
                     let alert = NSAlert()
                     alert.messageText = "Working copy unavailable"
-                    alert.informativeText =
-                        "Your saved work is unchanged. Check Keychain access and reopen the file to retry."
+                    alert.informativeText = error as? CopyError == .draftBusy
+                        ? CopyError.draftBusy.localizedDescription
+                        : "Your saved work is unchanged. Check Keychain access and reopen the file to retry."
                     alert.addButton(withTitle: "View Original Only")
                     alert.addButton(withTitle: "Cancel")
                     guard alert.runModal() == .alertFirstButtonReturn else { continue }
@@ -362,7 +363,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if editor.flush() { return true }
         let alert = NSAlert()
         alert.messageText = "The working copy couldn’t be saved"
-        if editor.hasRedactions {
+        if editor.saveConflict {
+            alert.informativeText = CopyError.draftConflict.localizedDescription
+        } else if editor.hasRedactions {
             alert.informativeText = "Keep this window open to retry saving the pending regions. Ordinary export is disabled."
         } else if editor.overflow {
             alert.informativeText = "Retry saving the working copy or shorten the overflowing text before using Save As."
@@ -370,7 +373,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             alert.informativeText = "Keep this window open to retry or save a separate PDF."
         }
         alert.addButton(withTitle: "Keep Open")
-        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Retry").isEnabled = !editor.saveConflict
         alert.addButton(withTitle: "Save As…").isEnabled = reader.canSaveAs
         let discard = alert.addButton(withTitle: "Close Without Saving")
         discard.hasDestructiveAction = true

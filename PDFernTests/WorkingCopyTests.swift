@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import PDFKit
 import SwiftUI
 import XCTest
@@ -182,6 +183,241 @@ final class WorkingCopyTests: XCTestCase {
         try Data("changed".utf8).write(to: url)
         XCTAssertFalse(try draft.matches(url))
         XCTAssertEqual(try store.restore()?.1, try Data(contentsOf: other))
+    }
+
+    private nonisolated static func attemptSave(_ store: DraftStore, _ draft: Draft, _ source: Data) throws -> Bool {
+        do {
+            try store.flush(draft, source: source)
+            return true
+        } catch CopyError.draftConflict {
+            return false
+        }
+    }
+
+    func testConcurrentFirstSavesAndUpdatesHaveOneWinner() async throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let stamp = try SourceStamp(url)
+        for firstSave in [true, false] {
+            let a = store(url), b = store(url)
+            var left = try a.restore()?.0 ?? Draft(stamp: stamp, source: source)
+            var right = try b.restore()?.0 ?? Draft(stamp: stamp, source: source)
+            XCTAssertEqual(left.id != right.id, firstSave)
+            left.answers.fields["fullName"] = "Left"
+            right.answers.fields["fullName"] = "Right"
+            let snapshots = (left, right)
+            async let savedLeft = Self.attemptSave(a, snapshots.0, source)
+            async let savedRight = Self.attemptSave(b, snapshots.1, source)
+            let (won, otherWon) = try await (savedLeft, savedRight)
+            XCTAssertNotEqual(won, otherWon)
+            XCTAssertThrowsError(try (won ? b : a).discard()) {
+                XCTAssertEqual($0 as? CopyError, .draftConflict)
+            }
+            let restored = try XCTUnwrap(store(url).restore())
+            XCTAssertEqual(restored.0.answers, won ? left.answers : right.answers)
+            XCTAssertEqual(restored.1, source)
+        }
+    }
+
+    func testLosingFirstSaveStaysConflictedAfterWinnerDiscards() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let winner = store(url), loser = store(url)
+        XCTAssertNil(try winner.restore())
+        XCTAssertNil(try loser.restore())
+        let local = Draft(stamp: try SourceStamp(url), source: source)
+        try winner.flush(Draft(stamp: local.stamp, source: source), source: source)
+        XCTAssertThrowsError(try loser.flush(local, source: source)) {
+            XCTAssertEqual($0 as? CopyError, .draftConflict)
+        }
+        try winner.discard()
+        XCTAssertThrowsError(try loser.discard()) {
+            XCTAssertEqual($0 as? CopyError, .draftConflict)
+        }
+        XCTAssertThrowsError(try loser.flush(local, source: source)) {
+            XCTAssertEqual($0 as? CopyError, .draftConflict)
+        }
+        XCTAssertNil(try store(url).restore())
+        XCTAssertNil(try loser.restore())
+        let fresh = Draft(stamp: local.stamp, source: source)
+        try loser.flush(fresh, source: source)
+        XCTAssertEqual(try store(url).restore()?.0.id, fresh.id)
+    }
+
+    func testStaleDiscardReportsConflictEvenWithoutLocalEdits() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let owner = store(url)
+        try owner.flush(Draft(stamp: SourceStamp(url), source: source), source: source)
+        let reader = try open(url, store: store(url))
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try owner.discard()
+        XCTAssertFalse(editor.dirty)
+        XCTAssertThrowsError(try editor.discard())
+        XCTAssertTrue(editor.saveConflict)
+        editor.saveWorkingCopy()
+        XCTAssertEqual(editor.message, CopyError.draftConflict.localizedDescription)
+        XCTAssertNil(try store(url).restore())
+    }
+
+    func testRestoreReleasesLockBeforeKeyLookupAndDetectsInterveningSave() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let owner = store(url)
+        var draft = Draft(stamp: try SourceStamp(url), source: source)
+        try owner.flush(draft, source: source)
+        draft.answers.fields["fullName"] = "Newer"
+        let reader = DraftStore(url: url, root: root.appendingPathComponent("private")) { [key] _ in
+            try owner.flush(draft, source: source)
+            return key
+        }
+        let snapshot = try XCTUnwrap(reader.restore()?.0)
+        XCTAssertNil(snapshot.answers.fields["fullName"])
+        XCTAssertThrowsError(try reader.flush(snapshot, source: source)) {
+            XCTAssertEqual($0 as? CopyError, .draftConflict)
+        }
+        XCTAssertEqual(try store(url).restore()?.0.answers, draft.answers)
+    }
+
+    func testBusyStoreCanRetryWithoutLosingEdits() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let writer = store(url)
+        try writer.flush(Draft(stamp: SourceStamp(url), source: source), source: source)
+        let reader = try open(url, store: writer)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        editor.toggle()
+        editor.update("Keep this")
+        editor.finish()
+
+        let fd = Darwin.open(root.appendingPathComponent("private").path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return XCTFail("Could not open the draft directory") }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            return XCTFail("Could not lock the draft directory")
+        }
+        XCTAssertFalse(editor.flush())
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        XCTAssertTrue(editor.dirty && editor.saveFailed)
+        XCTAssertFalse(editor.saveConflict)
+        XCTAssertTrue(editor.flush())
+        XCTAssertEqual(try store(url).restore()?.0.answers.fields["fullName"], "Keep this")
+    }
+
+    func testStaleViewportAndDiscardCannotRemoveStagedRegions() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let a = store(url)
+        try a.flush(Draft(stamp: SourceStamp(url), source: source), source: source)
+        var draft = try XCTUnwrap(a.restore()?.0)
+        let stale = try open(url, store: store(url))
+        defer { stale.close() }
+        let editor = try XCTUnwrap(stale.editor)
+        let region = RedactionRegion(page: 0, bounds: CGRect(x: 24, y: 80, width: 100, height: 24))
+        draft.answers.redactions = [region]
+        try a.flush(draft, source: source)
+
+        stale.view.autoScales = false
+        stale.view.scaleFactor = 1.5
+        XCTAssertFalse(editor.dirty)
+        XCTAssertFalse(editor.flush())
+        XCTAssertTrue(editor.dirty && editor.saveConflict)
+        XCTAssertThrowsError(try editor.discard())
+        let latest = try open(url, store: store(url))
+        defer { latest.close() }
+        XCTAssertEqual(latest.editor?.regions, [region])
+        XCTAssertFalse(latest.canSaveAs)
+        XCTAssertTrue(latest.view.blockOutput?() == true)
+    }
+
+    func testCloseAfterDiscardCannotRecreateDraftButNewEditCan() async throws {
+        let url = try sample()
+        let a = try open(url, store: store(url))
+        defer { a.close() }
+        let owner = try XCTUnwrap(a.editor)
+        owner.toggle()
+        try await waitForPreparation(owner)
+        owner.update("Original")
+        owner.saveWorkingCopy()
+        let oldID = try XCTUnwrap(owner.draft?.id)
+        let b = try open(url, store: store(url))
+        defer { b.close() }
+        let stale = try XCTUnwrap(b.editor)
+        try owner.discard()
+        b.view.autoScales = false
+        b.view.scaleFactor = 1.5
+        stale.finish()
+        XCTAssertFalse(stale.flush())
+        XCTAssertFalse(stale.flush())
+        XCTAssertThrowsError(try stale.discard()) {
+            XCTAssertEqual($0 as? CopyError, .draftConflict)
+        }
+        XCTAssertNil(try store(url).restore())
+
+        owner.toggle()
+        try await waitForPreparation(owner)
+        owner.update("Fresh")
+        owner.saveWorkingCopy()
+        XCTAssertFalse(owner.dirty || owner.saveFailed)
+        XCTAssertThrowsError(try stale.discard())
+        let fresh = try XCTUnwrap(store(url).restore()?.0)
+        XCTAssertNotEqual(fresh.id, oldID)
+        XCTAssertEqual(fresh.answers.fields["fullName"], "Fresh")
+    }
+
+    func testStaleDiscardKeepsUnsavedRegionsAndLocalOutputGuards() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let a = store(url)
+        var draft = Draft(stamp: try SourceStamp(url), source: source)
+        try a.flush(draft, source: source)
+        let b = try open(url, store: store(url))
+        defer { b.close() }
+        let editor = try XCTUnwrap(b.editor)
+        editor.openInspector(.redact)
+        let region = RedactionRegion(page: 0, bounds: CGRect(x: 24, y: 80, width: 100, height: 24))
+        XCTAssertTrue(editor.replaceRegions([region]))
+        draft.answers.fields["fullName"] = "Newer"
+        try a.flush(draft, source: source)
+
+        XCTAssertThrowsError(try editor.discard()) {
+            XCTAssertEqual($0 as? CopyError, .draftConflict)
+        }
+        XCTAssertTrue(editor.dirty && editor.saveConflict)
+        XCTAssertEqual(editor.regions, [region])
+        XCTAssertFalse(b.canSaveAs)
+        XCTAssertTrue(b.view.blockOutput?() == true)
+        XCTAssertEqual(try store(url).restore()?.0.answers, draft.answers)
+    }
+
+    func testConflictingAutosaveKeepsLocalEditsAndExplainsRecovery() async throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let a = store(url)
+        var draft = Draft(stamp: try SourceStamp(url), source: source)
+        try a.flush(draft, source: source)
+        let b = try open(url, store: store(url))
+        defer { b.close() }
+        let editor = try XCTUnwrap(b.editor)
+        editor.toggle()
+        editor.update("Local")
+        draft.answers.fields["fullName"] = "Saved elsewhere"
+        try a.flush(draft, source: source)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while editor.dirty && !editor.saveFailed && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(editor.dirty && editor.saveFailed)
+        XCTAssertTrue(editor.saveConflict)
+        XCTAssertEqual(editor.message, CopyError.draftConflict.localizedDescription)
+        editor.message = nil
+        editor.saveWorkingCopy()
+        XCTAssertEqual(editor.message, CopyError.draftConflict.localizedDescription)
+        XCTAssertTrue(editor.dirty && editor.saveFailed)
+        XCTAssertEqual(editor.draft?.answers.fields["fullName"], "Local")
+        XCTAssertEqual(try store(url).restore()?.0.answers, draft.answers)
     }
 
     func testFailedSaveRemainsDirtyAndRetrySucceeds() async throws {

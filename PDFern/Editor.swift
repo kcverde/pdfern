@@ -62,7 +62,9 @@ final class Editor {
     private(set) var editVersion = UUID()
     private var didSubmit = false
     private(set) var dirty = false
-    private(set) var saveFailed = false
+    private var saveError: Error?
+    var saveFailed: Bool { saveError != nil }
+    var saveConflict: Bool { saveError as? CopyError == .draftConflict }
     private(set) var placing = false
     private(set) var showing = false
     private(set) var exporting = false
@@ -74,6 +76,7 @@ final class Editor {
     var canRedo: Bool { draft?.redo.isEmpty == false }
     var status: String {
         if exporting { return "Exporting…" }
+        if saveConflict { return "Save conflict" }
         if saveFailed { return "Couldn’t save" }
         if dirty { return "Saving…" }
         if detached { return "Saved version" }
@@ -965,7 +968,7 @@ final class Editor {
         }
         dirty = true
         revision += 1
-        guard timer == nil else { return }
+        guard timer == nil, !saveConflict else { return }
         timer = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled, let self else { return }
@@ -974,19 +977,28 @@ final class Editor {
             guard let draft = self.draft, let source = self.source else { return }
             let version = self.revision
             self.didSubmit = true
-            self.store.save(draft, source: source) { [weak self] success in
+            self.store.save(draft, source: source) { [weak self] result in
                 guard let self, self.revision == version else { return }
-                self.saveFailed = !success
-                self.dirty = !success
+                self.recordSave(result)
+                if self.saveConflict { self.message = self.saveError?.localizedDescription }
             }
         }
+    }
+
+    private func recordSave(_ result: Result<Void, Error>) {
+        switch result {
+        case .success: saveError = nil
+        case .failure(let error): saveError = error
+        }
+        dirty = saveFailed
     }
 
     func saveWorkingCopy() {
         guard hasDraft, !exporting, view.window?.makeFirstResponder(nil) != false else { return }
         finish()
         if !flush() {
-            message = "Couldn’t save the working copy. Keep this window open and try Save again."
+            message = saveConflict ? CopyError.draftConflict.localizedDescription
+                : "Couldn’t save the working copy. Keep this window open and try Save again."
         }
     }
 
@@ -999,17 +1011,9 @@ final class Editor {
         captureViewport()
         guard let draft, let source else { return true }
         if !dirty && !saveFailed && page == draft.page && scale == draft.scale { return true }
-        do {
-            didSubmit = true
-            try store.flush(draft, source: source)
-            dirty = false
-            saveFailed = false
-            return true
-        } catch {
-            dirty = true
-            saveFailed = true
-            return false
-        }
+        didSubmit = true
+        recordSave(Result { try store.flush(draft, source: source) })
+        return !saveFailed
     }
 
     func discard() throws {
@@ -1019,7 +1023,11 @@ final class Editor {
         timer = nil
         revision += 1
         do { try store.discard() } catch {
-            if dirty { schedule() }
+            if hasDraft && error as? CopyError == .draftConflict {
+                recordSave(.failure(error))
+            } else if dirty {
+                schedule()
+            }
             throw error
         }
         finish()
@@ -1028,7 +1036,7 @@ final class Editor {
         draft = nil
         didSubmit = false
         dirty = false
-        saveFailed = false
+        saveError = nil
         refresh()
         showing = false
         clearGuides()

@@ -61,7 +61,9 @@ struct EditBar: View {
                         editor.openInspector(.review)
                     }.help("Review saved answers (⇧⌘R)")
                 }
-                if editor.saveFailed {
+                if editor.saveConflict {
+                    Button("Review Conflict") { editor.message = CopyError.draftConflict.localizedDescription }
+                } else if editor.saveFailed {
                     Button("Retry Save") { editor.flush() }
                 }
                 if !editor.hasRedactions && editor.draft?.signatureRemoved == true {

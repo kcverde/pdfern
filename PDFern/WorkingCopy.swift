@@ -1,9 +1,10 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 enum CopyError: LocalizedError {
     case pendingRedactions, changed, protected, unavailable, incompatible, invalidOutput, destination, overflow,
-        staleProfile,
+        staleProfile, draftConflict, draftBusy,
         invalidMark, noFields, incomplete
 
     var errorDescription: String? {
@@ -11,6 +12,13 @@ enum CopyError: LocalizedError {
         case .pendingRedactions: "Open Redact to review or remove pending regions first."
         case .incomplete: "Resolve pending answers, required fields and overflow before signing."
         case .staleProfile: "The profile changed. Choose it again to refresh the suggestions."
+        case .draftBusy: "Another working copy operation is still in progress. Try again in a moment."
+        case .draftConflict:
+            """
+            The working copy changed or was discarded elsewhere. Keep this window open to review your unsaved edits. \
+            A separate PDF saved from here may omit newer edits or redactions. \
+            To load the latest version, close without saving and reopen the original.
+            """
         case .invalidMark:
             "Check the signer, ink and placement. Keep the entire signature and date on the page."
         case .noFields:
@@ -120,8 +128,15 @@ struct Draft: Codable {
 final class DraftStore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.kverde.PDFern.working-copy", qos: .userInitiated)
     private let getKey: (Bool) throws -> SymmetricKey
+    private let root: URL
     private let folder: URL
     private let binding: Data
+    // Queue-confined. A lost first save stays conflicted even if the winner
+    // later discards its draft. Only a successful restore can rebase the store.
+    private enum Revision: Equatable {
+        case absent, saved(SHA256.Digest), conflicted
+    }
+    private var expectedState = Revision.absent
     private var state: URL { folder.appendingPathComponent("state") }
     private var original: URL { folder.appendingPathComponent("source") }
 
@@ -130,6 +145,7 @@ final class DraftStore: @unchecked Sendable {
         key: @escaping (Bool) throws -> SymmetricKey = { try RecentStore.key(create: $0, service: "Drafts") }
     ) {
         let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        self.root = root
         binding = Data(SHA256.hash(data: Data(("PDFern-v1:" + path).utf8)))
         folder = root.appendingPathComponent(binding.map { String(format: "%02x", $0) }.joined())
         getKey = key
@@ -156,41 +172,85 @@ final class DraftStore: @unchecked Sendable {
         return try decoder.decode(Draft.self, from: data)
     }
 
+    // The root survives discard and atomic replacement. Locking it also serializes
+    // the empty-root check and first Keychain creation across documents and processes.
+    private func withLock<T>(_ operation: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard descriptor >= 0 else { throw CopyError.unavailable }
+        defer { close(descriptor) }
+        // Close and discard can wait here on the main thread. A paused process
+        // must not hold up the whole app indefinitely.
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR else { throw CopyError.unavailable }
+            guard ContinuousClock.now < deadline else { throw CopyError.draftBusy }
+            usleep(10_000)
+        }
+        return try operation()
+    }
+
+    private func withMutationLock<T>(_ operation: () throws -> T) throws -> T {
+        guard expectedState != .conflicted else { throw CopyError.draftConflict }
+        return try withLock(operation)
+    }
+
+    private func sealedState() throws -> Data? {
+        do { return try Data(contentsOf: state) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    private func checkedState() throws -> Data? {
+        let bytes = try sealedState()
+        let current = bytes.map { Revision.saved(SHA256.hash(data: $0)) } ?? .absent
+        guard current == expectedState else {
+            expectedState = .conflicted
+            throw CopyError.draftConflict
+        }
+        return bytes
+    }
+
     func restore() throws -> (Draft, Data)? {
         try queue.sync {
-            guard FileManager.default.fileExists(atPath: state.path) else { return nil }
+            // Snapshot both files together, then release the directory lock
+            // before a Keychain prompt or a large PDF can stall other documents.
+            let snapshot = try withLock { () -> (Data, Data)? in
+                guard let bytes = try sealedState() else { return nil }
+                return (bytes, try Data(contentsOf: original))
+            }
+            guard let (bytes, sealedSource) = snapshot else {
+                expectedState = .absent
+                return nil
+            }
             let key = try getKey(false)
             let data = try AES.GCM.open(
-                AES.GCM.SealedBox(combined: Data(contentsOf: state)),
+                AES.GCM.SealedBox(combined: bytes),
                 using: key, authenticating: binding)
             let draft = try Self.decodeState(data)
             let source = try AES.GCM.open(
-                AES.GCM.SealedBox(combined: Data(contentsOf: original)),
+                AES.GCM.SealedBox(combined: sealedSource),
                 using: key, authenticating: binding + Data(draft.id.uuidString.utf8))
             guard Data(SHA256.hash(data: source)) == draft.digest else { throw CopyError.unavailable }
+            expectedState = .saved(SHA256.hash(data: bytes))
             return (draft, source)
         }
     }
 
     private func write(_ draft: Draft, source: Data) throws {
         let manager = FileManager.default
-        let fresh = !manager.fileExists(atPath: state.path)
-        let root = folder.deletingLastPathComponent()
-        var mayCreate = fresh
-        if fresh && manager.fileExists(atPath: root.path) {
-            mayCreate = try manager.contentsOfDirectory(atPath: root.path).allSatisfy { $0 == ".DS_Store" }
-        }
+        let previous = try checkedState()
+        let mayCreate = try previous == nil
+            && manager.contentsOfDirectory(atPath: root.path).allSatisfy { $0 == ".DS_Store" }
         let key = try getKey(mayCreate)
-        if !fresh {
+        if let previous {
             // Never replace a locked or externally changed history with a different copy.
             let prior = try AES.GCM.open(
-                AES.GCM.SealedBox(combined: Data(contentsOf: state)),
+                AES.GCM.SealedBox(combined: previous),
                 using: key, authenticating: binding)
             guard try Self.decodeState(prior).id == draft.id,
                 manager.fileExists(atPath: original.path)
             else { throw CopyError.unavailable }
-        }
-        if fresh {
+        } else {
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
             let box = try AES.GCM.seal(
                 source, using: key, authenticating: binding + Data(draft.id.uuidString.utf8))
@@ -200,23 +260,28 @@ final class DraftStore: @unchecked Sendable {
         let box = try AES.GCM.seal(Self.encodeState(draft), using: key, authenticating: binding)
         guard let bytes = box.combined else { throw CopyError.unavailable }
         try bytes.write(to: state, options: .atomic)
+        expectedState = .saved(SHA256.hash(data: bytes))
     }
 
-    func save(_ draft: Draft, source: Data, completion: @escaping @MainActor (Bool) -> Void) {
+    func save(_ draft: Draft, source: Data, completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
         queue.async {
-            let success = (try? self.write(draft, source: source)) != nil
-            DispatchQueue.main.async { completion(success) }
+            let result = Result { try self.withMutationLock { try self.write(draft, source: source) } }
+            DispatchQueue.main.async { completion(result) }
         }
     }
 
     func flush(_ draft: Draft, source: Data) throws {
-        try queue.sync { try write(draft, source: source) }
+        try queue.sync { try withMutationLock { try write(draft, source: source) } }
     }
 
     func discard() throws {
         try queue.sync {
-            if FileManager.default.fileExists(atPath: folder.path) {
-                try FileManager.default.removeItem(at: folder)
+            try withMutationLock {
+                _ = try checkedState()
+                if FileManager.default.fileExists(atPath: folder.path) {
+                    try FileManager.default.removeItem(at: folder)
+                }
+                expectedState = .absent
             }
         }
     }
