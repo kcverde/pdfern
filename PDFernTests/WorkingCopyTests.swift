@@ -353,6 +353,60 @@ final class WorkingCopyTests: XCTestCase {
         }
     }
 
+    func testDifferentDraftIDRejectedAfterWriteAndRestore() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let draft = Draft(stamp: try SourceStamp(url), source: source)
+        let replacement = Draft(stamp: draft.stamp, source: source)
+        let writer = store(url), reader = store(url)
+        try writer.flush(draft, source: source)
+        XCTAssertEqual(try reader.restore()?.0.id, draft.id)
+        for copy in [writer, reader] {
+            XCTAssertThrowsError(try copy.flush(replacement, source: source)) {
+                XCTAssertEqual($0 as? CopyError, .unavailable)
+            }
+        }
+        XCTAssertEqual(try store(url).restore()?.0.id, draft.id)
+    }
+
+    func testChangedKeyRejectsUpdateAndOriginalKeyCanRetry() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        var currentKey = key
+        let writer = DraftStore(url: url, root: root.appendingPathComponent("private")) { _ in currentKey }
+        var draft = Draft(stamp: try SourceStamp(url), source: source)
+        try writer.flush(draft, source: source)
+        draft.answers.fields["fullName"] = "Maya Chen"
+        currentKey = SymmetricKey(size: .bits256)
+        XCTAssertThrowsError(try writer.flush(draft, source: source))
+        XCTAssertEqual(try store(url).restore()?.0.answers, Answers())
+        currentKey = key
+        try writer.flush(draft, source: source)
+        XCTAssertEqual(try store(url).restore()?.0.answers, draft.answers)
+    }
+
+    func testHistorySurvivesRepeatedSavesAndReopening() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let writer = store(url), reader = store(url)
+        var draft = Draft(stamp: try SourceStamp(url), source: source)
+        draft.undo = [Answers()]
+        draft.answers.fields["fullName"] = "May"
+        draft.redo = [Answers(fields: ["fullName": "Maya"])]
+        try writer.flush(draft, source: source)
+        draft.page = 2
+        try writer.flush(draft, source: source)
+        var reopened = try XCTUnwrap(reader.restore()?.0)
+        XCTAssertEqual(reopened.page, 2)
+        reopened.page = 1
+        try reader.flush(reopened, source: source)
+        let saved = try XCTUnwrap(store(url).restore()?.0)
+        XCTAssertEqual(saved.page, 1)
+        XCTAssertEqual(saved.answers, draft.answers)
+        XCTAssertEqual(saved.undo, draft.undo)
+        XCTAssertEqual(saved.redo, draft.redo)
+    }
+
     func testLosingFirstSaveStaysConflictedAfterWinnerDiscards() throws {
         let url = try sample()
         let source = try Data(contentsOf: url)

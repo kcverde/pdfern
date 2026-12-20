@@ -158,7 +158,7 @@ final class DraftStore: @unchecked Sendable {
     // Queue-confined. A lost first save stays conflicted even if the winner
     // later discards its draft. Only a successful restore can rebase the store.
     private enum Revision: Equatable {
-        case absent, saved(SHA256.Digest), conflicted
+        case absent, saved(SHA256.Digest, id: UUID), conflicted
     }
     private var expectedState = Revision.absent
     private var state: URL { folder.appendingPathComponent("state") }
@@ -224,14 +224,16 @@ final class DraftStore: @unchecked Sendable {
         catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
-    private func checkedState() throws -> Data? {
-        let bytes = try sealedState()
-        let current = bytes.map { Revision.saved(SHA256.hash(data: $0)) } ?? .absent
-        guard current == expectedState else {
+    private func checkedState() throws -> (bytes: Data, id: UUID)? {
+        switch (expectedState, try sealedState()) {
+        case (.absent, nil):
+            return nil
+        case let (.saved(digest, id), bytes?) where SHA256.hash(data: bytes) == digest:
+            return (bytes, id)
+        default:
             expectedState = .conflicted
             throw CopyError.draftConflict
         }
-        return bytes
     }
 
     func restoreForOpening(_ url: URL) async throws -> (saved: (Draft, Data)?, changed: Bool) {
@@ -263,7 +265,7 @@ final class DraftStore: @unchecked Sendable {
                 AES.GCM.SealedBox(combined: sealedSource),
                 using: key, authenticating: binding + Data(draft.id.uuidString.utf8))
             guard Data(SHA256.hash(data: source)) == draft.digest else { throw CopyError.unavailable }
-            expectedState = .saved(SHA256.hash(data: bytes))
+            expectedState = .saved(SHA256.hash(data: bytes), id: draft.id)
             return (draft, source)
         }
     }
@@ -275,11 +277,11 @@ final class DraftStore: @unchecked Sendable {
             && manager.contentsOfDirectory(atPath: root.path).allSatisfy { $0 == ".DS_Store" }
         let key = try getKey(mayCreate)
         if let previous {
-            // Never replace a locked or externally changed history with a different copy.
-            let prior = try AES.GCM.open(
-                AES.GCM.SealedBox(combined: previous),
+            // The matching ciphertext identifies the draft. Still authenticate it with the current key.
+            _ = try AES.GCM.open(
+                AES.GCM.SealedBox(combined: previous.bytes),
                 using: key, authenticating: binding)
-            guard try Self.decodeState(prior).id == draft.id,
+            guard previous.id == draft.id,
                 manager.fileExists(atPath: original.path)
             else { throw CopyError.unavailable }
         } else {
@@ -292,7 +294,7 @@ final class DraftStore: @unchecked Sendable {
         let box = try AES.GCM.seal(Self.encodeState(draft), using: key, authenticating: binding)
         guard let bytes = box.combined else { throw CopyError.unavailable }
         try bytes.write(to: state, options: .atomic)
-        expectedState = .saved(SHA256.hash(data: bytes))
+        expectedState = .saved(SHA256.hash(data: bytes), id: draft.id)
     }
 
     func save(_ draft: Draft, source: Data, completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
