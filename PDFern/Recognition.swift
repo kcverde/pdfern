@@ -58,10 +58,14 @@ struct ScanPage {
     var dateSlots: [DateSlot] = []
 
     func label(above field: BlankField) -> String? {
+        caption(above: field)?.text
+    }
+
+    func caption(above field: BlankField) -> ScanLine? {
         lines.filter {
             let gap = ($0.unit.minY - field.unit.maxY) * size.height
             return gap >= -2 && gap < 18 && abs($0.unit.minX - field.unit.minX) * size.width < 18
-        }.min(by: { $0.unit.minY < $1.unit.minY })?.text
+        }.min(by: { $0.unit.minY < $1.unit.minY })
     }
 
     func requestsToday(_ field: BlankField) -> Bool {

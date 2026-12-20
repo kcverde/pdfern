@@ -22,7 +22,9 @@ final class RecognitionTests: XCTestCase {
     private func open(_ url: URL) throws -> Reader {
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
-        reader.editor = try Editor.preparedFixture(url: url, view: reader.view, store: store)
+        let vault = ProfileVault(file: root.appendingPathComponent("people")) { [key] _ in key }
+        reader.editor = try Editor.preparedFixture(
+            url: url, view: reader.view, store: store, restored: store.restore(), profileVault: vault)
         reader.startScanning(frozen: nil)
         return reader
     }
@@ -33,6 +35,198 @@ final class RecognitionTests: XCTestCase {
         while scans.running && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(scans.ready)
         return try XCTUnwrap(scans.pages[0])
+    }
+
+    func testScanRoleChangeInvalidatesSuggestionAndLateMatch() async throws {
+        let url = try sample()
+        let reader = try open(url)
+        let editor = try XCTUnwrap(reader.editor)
+        _ = try await waitForIndex(reader)
+        let profile = try editor.vault.save(
+            Profile(name: "Maya", notes: "Email: maya@example.org\nPhone: (503) 555-0142"), creating: true)
+        try editor.propose(profile: profile, referenceIDs: [])
+        let email = try XCTUnwrap(editor.review?.items.first { $0.attribute == .email })
+        let source = try XCTUnwrap(email.candidates.first)
+        XCTAssertEqual(editor.proposal(email.id), "maya@example.org")
+        let plan = try editor.prepareAutofill(profile: profile, referenceIDs: [], session: [], note: "")
+        var fields = editor.blanks(0)
+        let index = try XCTUnwrap(fields.firstIndex { $0.id == email.overlay })
+        fields[index].role = .phone
+        editor.changeLayout(fields, on: 0)
+        XCTAssertNil(editor.proposal(email.id))
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        XCTAssertFalse(page.annotations.contains { $0.contents == source.value })
+        XCTAssertEqual(editor.review?.items.first { $0.id == email.id }?.label, "Phone")
+        let phones = try XCTUnwrap(editor.review?.items.filter { $0.attribute == .phone })
+        XCTAssertEqual(phones.count, 2)
+        XCTAssertTrue(phones.allSatisfy { $0.repeated == true && $0.previewValue == nil })
+        let field = try XCTUnwrap(plan.request.fields.first { $0.label == "Email" })
+        let match = FieldMatch(field: field.id, source: 1, value: source.value)
+        XCTAssertThrowsError(try editor.applyAutofill(plan, matches: [match], included: [1], engine: "Test"))
+        XCTAssertThrowsError(try editor.resolve(email.id, .source(source.id)))
+        XCTAssertTrue(editor.flush())
+        reader.close()
+
+        let reopened = try open(url)
+        defer { reopened.close() }
+        let restored = try XCTUnwrap(reopened.editor)
+        _ = try await waitForIndex(reopened)
+        XCTAssertNil(restored.proposal(email.id))
+        XCTAssertEqual(restored.review?.items.first { $0.id == email.id }?.state, .missing)
+        restored.undo()
+        XCTAssertEqual(restored.proposal(email.id), "maya@example.org")
+        restored.undo(redo: true)
+        XCTAssertNil(restored.proposal(email.id))
+        try restored.refreshAutofill()
+        let phone = try XCTUnwrap(restored.review?.items.first { $0.id == email.id })
+        XCTAssertEqual(phone.attribute, .phone)
+        XCTAssertEqual(phone.candidates.first?.value, "(503) 555-0142")
+        XCTAssertEqual(phone.state, .conflict)
+    }
+
+    func testScanMoveKeepsGeometryEditsButDropsApprovalAtAnotherCaption() async throws {
+        let reader = try open(sample())
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let scan = try await waitForIndex(reader)
+        let profile = try editor.vault.save(
+            Profile(name: "Maya", notes: "Email: maya@example.org"), creating: true)
+        try editor.propose(profile: profile, referenceIDs: [])
+        let email = try XCTUnwrap(editor.review?.items.first { $0.attribute == .email })
+        let name = try XCTUnwrap(editor.review?.items.first { $0.attribute == .name })
+        try editor.resolve(name.id, .manual("Manual Name"))
+        try editor.resolve(email.id, .source(XCTUnwrap(email.candidates.first?.id)))
+
+        var fields = editor.blanks(0)
+        let index = try XCTUnwrap(fields.firstIndex { $0.id == email.overlay })
+        fields[index].unit.size.width -= 0.01
+        editor.changeLayout(fields, on: 0)
+        let bounds = scan.pageRect(fields[index].unit)
+        XCTAssertEqual(editor.review?.items.first { $0.id == email.id }?.bounds, bounds)
+        XCTAssertTrue(editor.hasAutofillAnswer(fields[index], on: 0))
+        XCTAssertEqual(editor.draft?.answers.overlays.first { $0.id == email.overlay }?.bounds, bounds)
+
+        let phone = try XCTUnwrap(editor.review?.items.first { $0.attribute == .phone })
+        try editor.resolve(phone.id, .manual("Manual Phone"))
+        let beforeOverlap = try XCTUnwrap(editor.draft?.answers)
+        var overlapping = fields
+        overlapping[index].unit.size.width = 0.8
+        editor.changeLayout(overlapping, on: 0)
+        XCTAssertEqual(editor.draft?.answers, beforeOverlap)
+        XCTAssertNotNil(editor.message)
+        editor.message = nil
+        editor.undo()
+
+        fields[index].unit = try XCTUnwrap(fields.first { $0.role == .phone }?.unit)
+        editor.changeLayout(fields, on: 0)
+        let moved = try XCTUnwrap(editor.review?.items.first { $0.id == email.id })
+        XCTAssertEqual(moved.attribute, .phone)
+        XCTAssertEqual(moved.state, .missing)
+        XCTAssertNil(moved.chosen)
+        XCTAssertEqual(editor.draft?.answers.overlays.map(\.text), ["Manual Name"])
+        editor.undo()
+        XCTAssertTrue(editor.hasAutofillAnswer(fields[index], on: 0))
+        editor.undo(redo: true)
+        try editor.refreshAutofill()
+        XCTAssertEqual(editor.review?.items.first { $0.id == email.id }?.attribute, .phone)
+        XCTAssertEqual(editor.draft?.answers.overlays.map(\.text), ["Manual Name"])
+
+        fields = editor.blanks(0)
+        editor.fill(fields[index], on: 0)
+        editor.update("Unconfirmed")
+        let pending = try XCTUnwrap(editor.draft?.answers)
+        fields[index].role = .birth
+        editor.changeLayout(fields, on: 0)
+        XCTAssertNotNil(editor.message)
+        XCTAssertEqual(editor.draft?.answers, pending)
+        fields = editor.blanks(0)
+        fields[index].unit.size.width -= 0.01
+        editor.changeLayout(fields, on: 0)
+        XCTAssertEqual(editor.blanks(0), fields)
+        XCTAssertEqual(editor.review?.items.first { $0.id == email.id }?.state, .conflict)
+        editor.undo()
+        XCTAssertEqual(editor.draft?.answers, pending)
+    }
+
+    func testApprovedRoleChangeAndProtectedCaptionMoves() async throws {
+        let reader = try open(sample())
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let scan = try await waitForIndex(reader)
+        let profile = try editor.vault.save(
+            Profile(name: "Maya", notes: "Email: maya@example.org\nPhone: (503) 555-0142"), creating: true)
+        try editor.propose(profile: profile, referenceIDs: [])
+        let email = try XCTUnwrap(editor.review?.items.first { $0.attribute == .email })
+        try editor.resolve(email.id, .source(XCTUnwrap(email.candidates.first?.id)))
+        var fields = editor.blanks(0)
+        let index = try XCTUnwrap(fields.firstIndex { $0.id == email.overlay })
+        func row() -> ReviewItem? { editor.review?.items.first { $0.id == email.id } }
+
+        fields[index].role = .phone
+        editor.changeLayout(fields, on: 0)
+        XCTAssertEqual(row()?.state, .missing)
+        XCTAssertTrue(editor.draft?.answers.overlays.isEmpty == true)
+        editor.undo()
+        XCTAssertTrue(editor.hasAutofillAnswer(fields[index], on: 0))
+        editor.undo(redo: true)
+        XCTAssertTrue(editor.draft?.answers.overlays.isEmpty == true)
+        try editor.refreshAutofill()
+        try editor.resolve(email.id, .source(XCTUnwrap(row()?.candidates.first?.id)))
+        fields[index].unit = try XCTUnwrap(fields.first { $0.role == .name }?.unit)
+        editor.changeLayout(fields, on: 0)
+        XCTAssertEqual(row()?.attribute, .phone)
+        XCTAssertEqual(row()?.state, .missing)
+        XCTAssertTrue(editor.draft?.answers.overlays.isEmpty == true)
+
+        try editor.refreshAutofill()
+        try editor.resolve(email.id, .source(XCTUnwrap(row()?.candidates.first?.id)))
+        for caption in ["Applicant signature", "Date"] {
+            let line = try XCTUnwrap(scan.lines.first { $0.text == caption })
+            fields[index].unit = CGRect(x: line.unit.minX, y: line.unit.minY - 0.035, width: 0.25, height: 0.03)
+            editor.changeLayout(fields, on: 0)
+            XCTAssertNil(row(), caption)
+            XCTAssertTrue(editor.draft?.answers.overlays.isEmpty == true)
+        }
+        fields[index].unit = try XCTUnwrap(fields.first { $0.role == .birth }?.unit)
+        fields[index].role = .birth
+        editor.changeLayout(fields, on: 0)
+        XCTAssertEqual(row()?.dateFormat, "MM/DD/YYYY")
+        XCTAssertEqual(row()?.state, .missing)
+        fields[index].role = .phone
+        editor.changeLayout(fields, on: 0)
+        XCTAssertNil(row()?.dateFormat)
+    }
+
+    func testIdenticalCaptionsAtDifferentLocationsAreDistinct() {
+        let lines = [0.4, 0.7].map { y in
+            ScanLine(text: "Phone", confidence: 1, unit: CGRect(x: 0.1, y: y, width: 0.1, height: 0.02))
+        }
+        let scan = ScanPage(
+            crop: CGRect(x: 0, y: 0, width: 612, height: 792), rotation: 0,
+            fingerprint: Data(), lines: lines, fields: [], widgets: [])
+        let field = BlankField(unit: CGRect(x: 0.1, y: 0.35, width: 0.3, height: 0.04), role: .phone)
+        var moved = field
+        moved.unit.origin.y += 0.3
+        XCTAssertEqual(scan.label(above: field), scan.label(above: moved))
+        XCTAssertNotEqual(scan.caption(above: field), scan.caption(above: moved))
+    }
+
+    func testDuplicateScanRolePreventsBulkAcceptanceOfNativePeer() async throws {
+        let reader = try open(sample("Form"))
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        _ = try await waitForIndex(reader)
+        var blank = BlankField(unit: CGRect(x: 0.1, y: 0.8, width: 0.3, height: 0.04), role: .text)
+        editor.changeLayout([blank], on: 0)
+        let profile = try editor.vault.save(
+            Profile(name: "Maya", notes: "Email: maya@example.org"), creating: true)
+        try editor.propose(profile: profile, referenceIDs: [])
+        XCTAssertEqual(editor.review?.ready.first?.attribute, .email)
+        blank.role = .email
+        editor.changeLayout([blank], on: 0)
+        XCTAssertTrue(editor.review?.ready.isEmpty == true)
+        try editor.acceptReady()
+        XCTAssertNil(editor.draft?.answers.fields["email"])
     }
 
     func testScanSearchCorrectionAndTemplateReuse() async throws {
