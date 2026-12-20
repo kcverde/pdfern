@@ -69,6 +69,30 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(editor.review?.items.first { $0.id == "plate" }?.state, .skipped)
     }
 
+    func testReconfirmingAnUnchangedAnswerKeepsItWithItsProfile() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let maya = try vault.save(Profile(name: "Maya", notes: notes), creating: true)
+        let taylor = try vault.save(Profile(name: "Taylor", notes: "Full name: Taylor Fox"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: maya, referenceIDs: [])
+        try editor.acceptReady()
+        let version = editor.editVersion
+        try editor.resolve("fullName", .manual("Maya Chen"))
+        XCTAssertEqual(editor.editVersion, version)
+
+        try editor.propose(profile: taylor, referenceIDs: [])
+        try editor.acceptReady()
+        for item in try XCTUnwrap(editor.review?.pending) { try editor.resolve(item.id, .skip) }
+        XCTAssertFalse(editor.learningItems.contains { $0.id == "fullName" })
+        let flat = try ExportJob(source: Data(contentsOf: url), draft: XCTUnwrap(editor.draft), kind: .flat).render()
+        let text = try XCTUnwrap(PDFDocument(data: flat)?.string)
+        XCTAssertTrue(text.contains("Taylor Fox"))
+        XCTAssertFalse(text.contains("Maya Chen"))
+    }
+
     func testLearningAppendsOnlyApprovedFactsWithOneSeparator() throws {
         let url = try fixture()
         let vault = makeVault()
@@ -1275,6 +1299,7 @@ final class ProfileTests: XCTestCase {
         let encoded = try JSONEncoder().encode(restored.draft)
         XCTAssertNil(encoded.range(of: Data("My plate is".utf8)))
         try restored.resolve("plate", .manual("ABC 123"))
+        XCTAssertEqual(restored.review?.items.first { $0.id == "plate" }?.manual, manual)
         XCTAssertTrue(restored.learningItems.isEmpty)
         let excluded = Editor.LearningApproval(
             profileID: profile.id, profileRevision: profile.revision, editToken: profile.editToken,

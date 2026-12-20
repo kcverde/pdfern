@@ -480,7 +480,8 @@ private struct AnswerRow: View {
 
     private var value: String { item.formatted(input.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var canConfirm: Bool {
-        !value.isEmpty && editor.fits(value, item)
+        if item.confirmed && input == answer && editingSource == nil { return false }
+        return !value.isEmpty && editor.fits(value, item)
     }
 
     var body: some View {

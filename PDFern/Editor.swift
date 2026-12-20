@@ -1551,6 +1551,11 @@ extension Editor {
         case .manual(let input):
             value = item.formatted(input.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !value.isEmpty else { throw CopyError.incompatible }
+            // Reconfirming a source answer must not turn it into a cross-profile manual edit.
+            if item.confirmed {
+                let existing = item.value(in: next)
+                if input == existing || value == existing { return }
+            }
             item.manual = true
             item.fromTemporary =
                 (temporaryValue != nil && review.items[i].unfinished) || temporaryValue == value
