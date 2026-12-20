@@ -5,16 +5,23 @@ import PDFKit
 // Only navigation inside the open document is supported in the reader.
 final class ReadingView: PDFView {
     var blockOutput: (() -> Bool)?
+    var blocksPrinting: Bool {
+        if blockOutput?() == true { return true }
+        // A move temporarily hides the approved ink behind a nonprinting preview.
+        guard let editor = (delegate as? Reader)?.editor, let preview = editor.pendingMark else { return false }
+        return editor.draft?.signatures?.contains { $0.id == preview.id } == true
+    }
+
     override func printView(_ sender: Any?) {
-        guard blockOutput?() != true else { return }
+        guard !blocksPrinting else { return }
         super.printView(sender)
     }
     override func print(with printInfo: NSPrintInfo, autoRotate: Bool) {
-        guard blockOutput?() != true else { return }
+        guard !blocksPrinting else { return }
         super.print(with: printInfo, autoRotate: autoRotate)
     }
     override func print(with printInfo: NSPrintInfo, autoRotate: Bool, pageScaling: PDFPrintScalingMode) {
-        guard blockOutput?() != true else { return }
+        guard !blocksPrinting else { return }
         super.print(with: printInfo, autoRotate: autoRotate, pageScaling: pageScaling)
     }
     var askSelection: (() -> Void)?

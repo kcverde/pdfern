@@ -74,6 +74,15 @@ final class Editor {
     var hasDraft: Bool { draft != nil }
     var canUndo: Bool { draft?.undo.isEmpty == false }
     var canRedo: Bool { draft?.redo.isEmpty == false }
+    var signatureWarning: String? {
+        if draft?.signatureRemoved == true {
+            return "Signatures removed. Canceling an edit or using Undo won’t restore them."
+        }
+        if target != nil && draft?.signatures?.isEmpty == false {
+            return "Typing removes signatures, even if you press Escape."
+        }
+        return nil
+    }
     var status: String {
         if exporting { return "Exporting…" }
         if saveConflict { return "Save conflict" }
@@ -293,8 +302,7 @@ final class Editor {
     func escapeInspector() {
         if inspector == .review && selectedReviewID != nil { selectedReviewID = nil } else { closeInspector() }
     }
-    var pendingMark: VisualSignature?
-    private var markPreview: [PDFAnnotation] = []
+    private(set) var pendingMark: VisualSignature?
     private var provisional = Set<String>()
     private var originalColors: [String: NSColor] = [:]
     var scans: ScanIndex?
@@ -848,8 +856,9 @@ final class Editor {
         return value
     }
 
-    private func refresh() {
-        if pendingMark != nil { clearMarkPreview() }
+    private func refresh(previewing mark: VisualSignature? = nil) {
+        if pendingMark != nil { clearIndicator() }
+        pendingMark = mark
         guard let pdf = view.document else { return }
         var answers = draft?.answers ?? Answers()
         var proposedIDs = Set<String>()
@@ -897,7 +906,7 @@ final class Editor {
     private enum PageItem: Equatable {
         case text(OverlayText, proposed: Bool)
         case mark(PageMark)
-        case signature(VisualSignature)
+        case signature(VisualSignature, preview: Bool)
         case region(RedactionRegion)
 
         @MainActor func annotations() -> [PDFAnnotation] {
@@ -911,7 +920,12 @@ final class Editor {
                 let annotation = mark.annotation()
                 if mark.tool.needsText { annotation.isReadOnly = true }
                 return [annotation]
-            case .signature(let signature): return signature.annotations()
+            case .signature(let signature, let preview):
+                let annotations = signature.annotations()
+                if preview {
+                    for annotation in annotations { annotation.shouldPrint = false }
+                }
+                return annotations
             case .region(let region): return [Editor.regionGuide(region.bounds)]
             }
         }
@@ -926,8 +940,12 @@ final class Editor {
         for mark in answers.marks ?? [] where mark.tool != .select {
             pages[mark.page, default: []].append(.mark(mark))
         }
-        for signature in draft?.signatures ?? [] {
-            pages[signature.page, default: []].append(.signature(signature))
+        // The preview takes the original's place only on screen. Autosave still sees the approval.
+        for signature in draft?.signatures ?? [] where signature.id != pendingMark?.id {
+            pages[signature.page, default: []].append(.signature(signature, preview: false))
+        }
+        if let pendingMark {
+            pages[pendingMark.page, default: []].append(.signature(pendingMark, preview: true))
         }
         for region in answers.redactions ?? [] {
             pages[region.page, default: []].append(.region(region))
@@ -957,8 +975,8 @@ final class Editor {
 
     private func schedule() {
         editVersion = UUID()
-        if !didSubmit, let draft, draft.signatures?.isEmpty != false, draft.answers == Answers(),
-            draft.undo.isEmpty, draft.redo.isEmpty
+        if !didSubmit, let draft, draft.signatures?.isEmpty != false, draft.signatureRemoved != true,
+            draft.answers == Answers(), draft.undo.isEmpty, draft.redo.isEmpty
         {
             timer?.cancel()
             timer = nil
@@ -1528,6 +1546,14 @@ extension Editor {
         inspector = .review
     }
 
+    func repositionMark(_ applied: VisualSignature) {
+        guard draft?.signatures?.contains(applied) == true else { return }
+        previewMark(applied)
+        if let page = view.document?.page(at: applied.page) {
+            view.go(to: applied.placementBounds, on: page)
+        }
+    }
+
     func previewMark(_ mark: VisualSignature) {
         guard let pdf = view.document else { return }
         var mark = mark
@@ -1547,27 +1573,13 @@ extension Editor {
             message = error.localizedDescription
             return
         }
-        clearMarkPreview()
-        pendingMark = mark
-        markPreview = mark.annotations()
-        for annotation in markPreview {
-            annotation.shouldPrint = false
-            page.addAnnotation(annotation)
-        }
-        indicate(page: mark.page, bounds: mark.bounds)
+        refresh(previewing: mark)
+        indicate(page: mark.page, bounds: mark.placementBounds)
         view.annotationsChanged(on: page)
     }
 
     func clearMarkPreview() {
-        pendingMark = nil
-        for annotation in markPreview {
-            if let page = annotation.page {
-                page.removeAnnotation(annotation)
-                view.annotationsChanged(on: page)
-            }
-        }
-        markPreview = []
-        clearIndicator()
+        if pendingMark != nil { refresh() }
     }
 
     func approveMark() throws {
@@ -1581,15 +1593,16 @@ extension Editor {
             throw CopyError.incomplete
         }
         var current = draft ?? Draft(stamp: stamp, digest: prepared.digest)
-        guard
-            !(current.signatures ?? []).contains(where: {
-                let previous = $0.date == nil ? $0.bounds : $0.bounds.union($0.dateBounds)
-                let placement = mark.date == nil ? mark.bounds : mark.bounds.union(mark.dateBounds)
-                return $0.page == mark.page && previous.intersects(placement)
-            })
-        else { throw CopyError.invalidMark }
-        clearMarkPreview()
-        current.signatures = (current.signatures ?? []) + [mark]
+        var signatures = current.signatures ?? []
+        guard !signatures.contains(where: {
+            $0.id != mark.id && $0.page == mark.page && $0.placementBounds.intersects(mark.placementBounds)
+        }) else { throw CopyError.overlappingMark }
+        if let index = signatures.firstIndex(where: { $0.id == mark.id }) {
+            signatures[index] = mark
+        } else {
+            signatures.append(mark)
+        }
+        current.signatures = signatures
         current.signatureRemoved = false
         draft = current
         refresh()
@@ -1597,7 +1610,6 @@ extension Editor {
     }
 
     func removeMark(_ mark: VisualSignature) {
-        clearMarkPreview()
         draft?.signatures?.removeAll { $0.id == mark.id }
         draft?.signatureRemoved = false
         refresh()

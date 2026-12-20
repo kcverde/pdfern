@@ -94,6 +94,7 @@ struct VisualSignature: Identifiable, Codable, Equatable {
     var bounds: CGRect
     var date: String?
 
+    var placementBounds: CGRect { date == nil ? bounds : bounds.union(dateBounds) }
     var dateBounds: CGRect { CGRect(x: bounds.maxX + 8, y: bounds.minY, width: 94, height: 20) }
 
     func annotations() -> [PDFAnnotation] {

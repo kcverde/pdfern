@@ -835,6 +835,170 @@ final class ProfileTests: XCTestCase {
         XCTAssertThrowsError(try restored.acceptReady())
     }
 
+    func testCancelRepositionKeepsSignedDraftAndExport() throws {
+        let url = try fixture("Scan")
+        let reader = try open(url, vault: makeVault())
+        let editor = try XCTUnwrap(reader.editor)
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        editor.openInspector(.sign)
+        var original = try mark()
+        original.date = "12/17/26"
+        editor.previewMark(original)
+        try editor.approveMark()
+        XCTAssertTrue(editor.flush())
+
+        editor.repositionMark(original)
+        XCTAssertTrue(editor.click(page: page, at: CGPoint(x: 120, y: 300)))
+        XCTAssertTrue(reader.view.blocksPrinting)
+        let candidate = try XCTUnwrap(editor.pendingMark)
+        XCTAssertTrue(editor.draft?.signatures == [original])
+        XCTAssertFalse(editor.dirty)
+        let ink = page.annotations.filter { $0.type == "Ink" }
+        XCTAssertEqual(ink.map(\.bounds), [candidate.bounds])
+        XCTAssertEqual(ink.first?.shouldPrint, false)
+        XCTAssertEqual(page.annotations.filter { $0.contents == original.date }.map(\.bounds), [candidate.dateBounds])
+        editor.clearMarkPreview()
+        XCTAssertNil(editor.pendingMark)
+        XCTAssertFalse(reader.view.blocksPrinting)
+        XCTAssertFalse(editor.canUndo)
+        XCTAssertEqual(page.annotations.filter { $0.type == "Ink" }.map(\.bounds), [original.bounds])
+        XCTAssertEqual(page.annotations.filter { $0.contents == original.date }.map(\.bounds), [original.dateBounds])
+        XCTAssertTrue(editor.flush())
+        reader.close()
+
+        let reopened = try open(url, vault: makeVault())
+        defer { reopened.close() }
+        let draft = try XCTUnwrap(reopened.editor?.draft)
+        XCTAssertTrue(draft.signatures == [original])
+        let data = try ExportJob(source: Data(contentsOf: url), draft: draft, kind: .editable).render()
+        let annotations = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0)?.annotations)
+        XCTAssertEqual(annotations.filter { $0.type == "Ink" }.map(\.bounds), [original.bounds])
+        XCTAssertEqual(annotations.filter { $0.contents == original.date }.count, 1)
+    }
+
+    func testRepositionDuringAutosaveSurvivesEscapeAndInspectorDismissal() async throws {
+        let url = try fixture("Scan")
+        let reader = try open(url, vault: makeVault())
+        let editor = try XCTUnwrap(reader.editor)
+        editor.openInspector(.sign)
+        var original = try mark()
+        original.date = "12/17/26"
+        editor.previewMark(original)
+        try editor.approveMark()
+        editor.repositionMark(original)
+        var candidate = original
+        candidate.bounds.origin.y += 100
+        candidate.date = nil
+        editor.previewMark(candidate)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while editor.dirty && !editor.saveFailed && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(editor.dirty)
+        XCTAssertTrue(editor.pendingMark == candidate)
+        XCTAssertTrue(try editor.store.restore()?.0.signatures == [original])
+        editor.escapeInspector()
+        XCTAssertNil(editor.pendingMark)
+        XCTAssertTrue(editor.draft?.signatures == [original])
+        editor.openInspector(.sign)
+        editor.repositionMark(original)
+        editor.previewMark(candidate)
+        editor.closeInspector()
+        XCTAssertNil(editor.pendingMark)
+        XCTAssertTrue(editor.draft?.signatures == [original])
+        XCTAssertTrue(editor.flush())
+        reader.close()
+
+        let reopened = try open(url, vault: makeVault())
+        defer { reopened.close() }
+        XCTAssertTrue(reopened.editor?.draft?.signatures == [original])
+    }
+
+    func testRepositionRejectsOtherInkAndDateThenReplacesOnlyOriginal() throws {
+        let url = try fixture("Scan")
+        let reader = try open(url, vault: makeVault())
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        editor.openInspector(.sign)
+        var first = try mark()
+        first.date = "12/17/26"
+        var second = try mark()
+        second.bounds.origin = CGPoint(x: 210, y: 200)
+        second.date = "12/18/26"
+        for mark in [first, second] {
+            editor.previewMark(mark)
+            try editor.approveMark()
+        }
+        XCTAssertTrue(editor.flush())
+        editor.repositionMark(first)
+        for x in [second.bounds.minX, second.dateBounds.minX, second.bounds.minX - 200] {
+            XCTAssertTrue(editor.click(page: page, at: CGPoint(x: x, y: second.bounds.minY)))
+            let candidate = try XCTUnwrap(editor.pendingMark)
+            XCTAssertEqual(candidate.bounds.minX, x)
+            if x == second.dateBounds.minX {
+                XCTAssertFalse(candidate.placementBounds.intersects(second.bounds))
+                XCTAssertTrue(candidate.bounds.intersects(second.dateBounds))
+            } else if x < second.bounds.minX {
+                XCTAssertFalse(candidate.bounds.intersects(second.placementBounds))
+                XCTAssertTrue(candidate.dateBounds.intersects(second.bounds))
+            }
+            XCTAssertThrowsError(try editor.approveMark()) {
+                XCTAssertEqual($0 as? CopyError, .overlappingMark)
+            }
+            XCTAssertTrue(editor.draft?.signatures == [first, second])
+            XCTAssertFalse(editor.dirty)
+            XCTAssertEqual(page.annotations.filter { $0.type == "Ink" }.count, 2)
+        }
+        var moved = first
+        moved.bounds.origin.x += 10
+        XCTAssertTrue(editor.click(page: page, at: moved.bounds.origin))
+        try editor.approveMark()
+        XCTAssertNil(editor.pendingMark)
+        XCTAssertTrue(editor.draft?.signatures == [moved, second])
+        XCTAssertFalse(reader.view.blocksPrinting)
+        XCTAssertEqual(page.annotations.filter { $0.type == "Ink" }.map(\.bounds), [moved.bounds, second.bounds])
+        XCTAssertTrue(editor.flush())
+        XCTAssertTrue(try editor.store.restore()?.0.signatures == [moved, second])
+        editor.removeMark(moved)
+        XCTAssertTrue(editor.flush())
+        XCTAssertTrue(try editor.store.restore()?.0.signatures == [second])
+        XCTAssertNil(editor.signatureWarning)
+    }
+
+    func testCancelTypingRestoresAnswersButKeepsSignatureRevoked() throws {
+        try checkCanceledTyping(afterSave: false)
+        try checkCanceledTyping(afterSave: true)
+    }
+
+    private func checkCanceledTyping(afterSave: Bool) throws {
+        let url = try fixture("Scan")
+        let reader = try open(url, vault: makeVault())
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        editor.openInspector(.sign)
+        editor.previewMark(try mark())
+        try editor.approveMark()
+        if afterSave { XCTAssertTrue(editor.flush()) }
+        editor.closeInspector()
+        editor.place()
+        XCTAssertTrue(editor.click(page: page, at: CGPoint(x: 120, y: 300)))
+        XCTAssertTrue(editor.signatureWarning?.contains("Escape") == true)
+        editor.update("X")
+        XCTAssertNil(editor.draft?.signatures)
+        editor.finish(cancel: true)
+        XCTAssertTrue(editor.signatureWarning?.contains("Undo") == true)
+        XCTAssertFalse(editor.canUndo)
+        XCTAssertTrue(editor.flush())
+        let saved = try XCTUnwrap(editor.store.restore()?.0)
+        XCTAssertEqual(saved.answers, Answers())
+        XCTAssertNil(saved.signatures)
+        XCTAssertEqual(saved.signatureRemoved, true)
+        XCTAssertFalse(page.annotations.contains { $0.type == "Ink" })
+        try editor.discard()
+    }
+
     func testSignOnlyReopensAndDateStaysOnPage() throws {
         let url = try fixture("Scan")
         let bytes = try Data(contentsOf: url)

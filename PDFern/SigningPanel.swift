@@ -32,7 +32,6 @@ struct SigningPanel: View {
     @State private var imported: SignatureArt?
     @State private var selected: UUID?
     @State private var saveTo: UUID?
-    @State private var addDate = false
     @State private var keep = false
 
     var body: some View {
@@ -46,19 +45,14 @@ struct SigningPanel: View {
                         "Resolve pending answers, blank required fields (\(editor.requiredBlanks)) and text overflow before signing."
                     ).foregroundStyle(.orange)
                 }
-                ForEach(editor.draft?.signatures ?? []) { applied in
+                ForEach((editor.draft?.signatures ?? []).filter { $0.id != editor.pendingMark?.id }) { applied in
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Applied · \(applied.art.signer) · page \(applied.page+1)").fontWeight(.medium)
                         SignatureThumbnail(art: applied.art).aspectRatio(4, contentMode: .fit)
                         HStack {
                             Button("Reposition") {
-                                editor.removeMark(applied)
-                                addDate = applied.date != nil
                                 keep = false
-                                editor.previewMark(applied)
-                                if let page = editor.view.document?.page(at: applied.page) {
-                                    editor.view.go(to: applied.bounds, on: page)
-                                }
+                                editor.repositionMark(applied)
                             }
                             Button("Remove", role: .destructive) { editor.removeMark(applied) }
                         }.disabled(editor.pendingMark != nil)
@@ -182,7 +176,6 @@ struct SigningPanel: View {
         }
         let mark = VisualSignature(
             art: art, page: index, bounds: CGRect(origin: location, size: CGSize(width: 136, height: 34)))
-        addDate = false
         keep = false
         editor.previewMark(mark)
         editor.view.go(to: mark.bounds, on: page)
@@ -191,6 +184,9 @@ struct SigningPanel: View {
     @ViewBuilder private func placement(_ mark: VisualSignature) -> some View {
         Text("Preview · \(mark.art.signer)").font(.headline)
         SignatureThumbnail(art: mark.art).aspectRatio(4, contentMode: .fit)
+        if let original = editor.draft?.signatures?.first(where: { $0.id == mark.id }) {
+            Text("Apply to replace the signature on page \(original.page + 1). Cancel to keep it there. Printing is paused during the move.")
+        }
         Text("Click on any page to move the preview.")
         Text("Page \(mark.page+1) · left \(Int(mark.bounds.minX)) · bottom \(Int(mark.bounds.minY)) pt").font(
             .caption)
@@ -208,11 +204,13 @@ struct SigningPanel: View {
                 Text("Cancel the preview to fill the form’s date line before signing.").font(.callout)
             }
         } else {
-            Toggle("Include today’s date", isOn: $addDate).onChange(of: addDate) {
-                var changed = mark
-                changed.date = addDate ? FormDate.today(Date(), mask: editor.pageDateFormat(mark.page)) : nil
-                editor.previewMark(changed)
-            }
+            Toggle("Include date", isOn: Binding(
+                get: { mark.date != nil },
+                set: { include in
+                    var changed = mark
+                    changed.date = include ? FormDate.today(Date(), mask: editor.pageDateFormat(mark.page)) : nil
+                    editor.previewMark(changed)
+                }))
         }
         if let date = mark.date { Text(date) }
         if mode != .saved {

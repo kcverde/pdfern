@@ -78,6 +78,10 @@ struct EditBar: View {
                 }
                 .menuStyle(.borderlessButton).frame(width: 32).accessibilityLabel("Working copy options")
             }.padding(.horizontal, 16).frame(height: 42)
+            if let warning = editor.signatureWarning {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).padding(.bottom, 8)
+            }
             if editor.overflow {
                 Label("Text doesn’t fit. Shorten it before exporting.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).padding(.bottom, 8)

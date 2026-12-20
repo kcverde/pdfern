@@ -5,7 +5,7 @@ import Foundation
 enum CopyError: LocalizedError {
     case pendingRedactions, changed, protected, unavailable, incompatible, invalidOutput, destination, overflow,
         staleProfile, staleLearning, draftConflict, draftBusy,
-        invalidMark, noFields, incomplete
+        invalidMark, overlappingMark, noFields, incomplete
 
     var errorDescription: String? {
         switch self {
@@ -20,6 +20,7 @@ enum CopyError: LocalizedError {
             A separate PDF saved from here may omit newer edits or redactions. \
             To load the latest version, close without saving and reopen the original.
             """
+        case .overlappingMark: "Move the preview so it doesn’t overlap another signature or its date."
         case .invalidMark:
             "Check the signer, ink and placement. Keep the entire signature and date on the page."
         case .noFields:
