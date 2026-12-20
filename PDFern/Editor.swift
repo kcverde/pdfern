@@ -47,6 +47,7 @@ final class Editor {
     let store: DraftStore
     let detached: Bool
     private let stamp: SourceStamp?
+    private let restoredDigest: Data?
     private var prepared: Prepared?
     private var source: Data? { prepared?.data }
     private var preparation: Task<Void, Never>?
@@ -103,6 +104,7 @@ final class Editor {
         self.store = store
         self.detached = detached
         stamp = draft?.stamp ?? (try? SourceStamp(url))
+        restoredDigest = draft?.digest
         if let prepared {
             guard prepared.count == view.document?.pageCount else { throw CopyError.changed }
             self.prepared = prepared
@@ -140,8 +142,10 @@ final class Editor {
         let targets: [ReviewItem]
     }
 
-    nonisolated static func prepare(_ data: Data) throws -> Prepared {
+    nonisolated static func prepare(_ data: Data, expectedDigest: Data? = nil) throws -> Prepared {
         try Task.checkCancellation()
+        let digest = Data(SHA256.hash(data: data))
+        if let expectedDigest, digest != expectedDigest { throw CopyError.changed }
         guard let clean = PDFDocument(data: data) else { throw CopyError.changed }
         try Form.supported(clean, allowRotation: true)
         let rotated = (0..<clean.pageCount).contains { clean.page(at: $0)?.rotation != 0 }
@@ -197,23 +201,26 @@ final class Editor {
                     != 0, hint: hint, printed: printed, besideSignature: besideSignature)
         }
         return Prepared(
-            data: data, digest: Data(SHA256.hash(data: data)), count: clean.pageCount,
+            data: data, digest: digest, count: clean.pageCount,
             rotated: rotated, fields: fields, targets: try buildNativeTargets(fields))
     }
 
     // The first edit is lazy. A newer command supersedes a pending one, including a field click.
-    private func deferUntilPrepared(_ action: @escaping @MainActor (Editor) -> Void) -> Bool {
+    private func deferUntilPrepared(
+        _ action: @escaping @MainActor (Editor) -> Void, onFailure: (@MainActor (Error) -> Void)? = nil
+    ) -> Bool {
         guard prepared == nil else { return false }
+        let report = onFailure ?? { [weak self] error in self?.message = error.localizedDescription }
         guard let stamp else {
-            message = CopyError.changed.localizedDescription
+            report(CopyError.changed)
             return true
         }
         cancelPreparation()
-        let job = Task.detached(priority: .userInitiated) { [url] in
+        let job = Task.detached(priority: .userInitiated) { [url, restoredDigest] in
             guard try SourceStamp(url) == stamp else { throw CopyError.changed }
             let data = try Data(contentsOf: url)
             guard try SourceStamp(url) == stamp else { throw CopyError.changed }
-            return try Self.prepare(data)
+            return try Self.prepare(data, expectedDigest: restoredDigest)
         }
         preparation = Task { [weak self] in
             do {
@@ -230,7 +237,7 @@ final class Editor {
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.preparation = nil
-                self?.message = error.localizedDescription
+                report(error)
             }
         }
         return true
@@ -1861,6 +1868,15 @@ extension Editor {
         schedule()
     }
 
+    // After discard the view still shows the restored bytes. Verify the live PDF off main
+    // before using it, even when an in-place edit preserved its size and timestamp.
+    func prepareForOrganizer(
+        onFailure: (@MainActor (Error) -> Void)? = nil, _ action: @escaping @MainActor () -> Void
+    ) {
+        if restoredDigest != nil, deferUntilPrepared({ _ in action() }, onFailure: onFailure) { return }
+        action()
+    }
+
     func pageSource() throws -> (data: Data, suffix: String)? {
         guard !hasRedactions else { throw CopyError.pendingRedactions }
         guard !exporting, pendingMark == nil, draft?.signatures?.isEmpty != false else {
@@ -1875,6 +1891,7 @@ extension Editor {
         // An untouched template is a page source, even if it has required fields.
         guard let suffix = hasDraft ? exportSuffix() : "" else { return nil }
         inspector = nil
+        guard restoredDigest == nil || prepared != nil else { throw CopyError.changed }
         let data = try source ?? Data(contentsOf: url)
         guard let draft else {
             guard try SourceStamp(url) == stamp else { throw CopyError.changed }

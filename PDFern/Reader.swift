@@ -148,10 +148,13 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
 
     var book: BookSession?
     func organize(beside other: Reader? = nil) {
-        guard !hasModalSheet else { return }
-        editor?.cancelPreparation()
-        do { book = try BookSession(reader: self, companion: other) } catch {
-            editor?.message = error.localizedDescription
+        guard !hasModalSheet, let editor else { return }
+        editor.cancelPreparation()
+        editor.prepareForOrganizer { [weak self, weak other] in
+            guard let self, !self.hasModalSheet else { return }
+            do { self.book = try BookSession(reader: self, companion: other) } catch {
+                self.editor?.message = error.localizedDescription
+            }
         }
     }
     private(set) var selectionRequest = 0
