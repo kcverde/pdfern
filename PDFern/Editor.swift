@@ -250,18 +250,25 @@ final class Editor {
     struct AutofillSetup {
         private(set) var selectedProfileID: UUID?
         var selectedReferenceIDs = Set<UUID>()
+        private var selectionsByProfile: [UUID: Set<UUID>] = [:]
         private var knownReferenceIDs = Set<UUID>()
         var sessionFiles: [ReferenceFile] = []
         var oneOffNote = ""
 
-        mutating func select(_ profile: Profile?) {
-            if selectedProfileID != profile?.id {
-                self = AutofillSetup()
-                selectedProfileID = profile?.id
-            }
+        mutating func select(_ profile: Profile?, review: Review?) {
             let ids = Set(profile?.references.map(\.id) ?? [])
+            let saved = review?.profileID == profile?.id ? review?.referenceIDs : nil
+            if selectedProfileID != profile?.id {
+                if let selectedProfileID { selectionsByProfile[selectedProfileID] = selectedReferenceIDs }
+                selectedProfileID = profile?.id
+                sessionFiles = []
+                oneOffNote = ""
+                // Live choices take precedence, including an explicit empty selection.
+                selectedReferenceIDs = profile.flatMap { selectionsByProfile[$0.id] } ?? saved ?? ids
+            } else if saved == nil {
+                selectedReferenceIDs.formUnion(ids.subtracting(knownReferenceIDs))
+            }
             selectedReferenceIDs.formIntersection(ids)
-            selectedReferenceIDs.formUnion(ids.subtracting(knownReferenceIDs))
             knownReferenceIDs = ids
         }
     }
@@ -1154,6 +1161,10 @@ extension Editor {
         openInspector(review == nil ? .setup : .review)
     }
 
+    func selectAutofillProfile(_ profile: Profile?) {
+        autofillSetup.select(profile, review: review)
+    }
+
     func openInspector(_ panel: Inspector) {
         if deferUntilPrepared({ $0.openInspector(panel) }) { return }
         do {
@@ -1173,7 +1184,7 @@ extension Editor {
                 let selected = vault.profile(autofillSetup.selectedProfileID)
                     ?? vault.profile(review?.profileID)
                     ?? (vault.profiles.count == 1 ? vault.profiles.first : nil)
-                autofillSetup.select(selected)
+                selectAutofillProfile(selected)
             }
             inspector = panel
             if panel == .review { refresh() }

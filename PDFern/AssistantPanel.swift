@@ -105,7 +105,7 @@ private struct ProfileChooser: View {
                 } else {
                     Picker("Profile", selection: Binding(
                         get: { editor.autofillSetup.selectedProfileID },
-                        set: { editor.autofillSetup.select(editor.vault.profile($0)) }
+                        set: { editor.selectAutofillProfile(editor.vault.profile($0)) }
                     )) {
                         Text("Choose a profile…").tag(nil as UUID?)
                         ForEach(editor.vault.profiles) { person in Text(person.name).tag(Optional(person.id)) }
@@ -184,11 +184,11 @@ private struct ProfileChooser: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
         }
         .onAppear { sessionExpanded = !session.isEmpty || !note.isEmpty }
-        .onChange(of: profile?.revision) { editor.autofillSetup.select(profile) }
+        .onChange(of: profile?.revision) { editor.selectAutofillProfile(profile) }
         .sheet(item: $editing) { item in
             ProfileSheet(vault: editor.vault, profile: item, creating: editor.vault.profile(item.id) == nil) {
                 id in
-                editor.autofillSetup.select(editor.vault.profile(id))
+                editor.selectAutofillProfile(editor.vault.profile(id))
             }
         }
     }
