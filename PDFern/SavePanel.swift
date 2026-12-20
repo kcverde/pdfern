@@ -36,7 +36,7 @@ struct SaveSource {
     // Undo history and review state alone don't require rewriting the source PDF.
     var appliedDraft: Draft? {
         guard let draft else { return nil }
-        let answers = draft.answers
+        let answers = draft.answers.forOutput
         if answers.fields.isEmpty && answers.overlays.isEmpty && answers.marks?.isEmpty != false
             && draft.signatures?.isEmpty != false && !answers.hasRedactions
         {

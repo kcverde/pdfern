@@ -25,7 +25,7 @@ struct EditBar: View {
                                 await Task.yield()
                                 focused = true
                             }
-                            .onSubmit { editor.finish() }
+                            .onSubmit { editor.finish(confirmRecovered: true) }
                             .onExitCommand { editor.finish(cancel: true) }
                             .onKeyPress(keys: [.tab]) { press in
                                 editor.advance(press.modifiers.contains(.shift) ? -1 : 1)
@@ -44,7 +44,7 @@ struct EditBar: View {
                         Spacer()
                     }
                     if editor.target != nil {
-                        Button("Apply") { editor.finish() }
+                        Button("Apply") { editor.finish(confirmRecovered: true) }
                     }
                     Divider().frame(height: 17)
                 }

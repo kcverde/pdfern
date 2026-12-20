@@ -82,6 +82,8 @@ struct ReviewItem: Identifiable, Codable, Equatable {
     var partialPostal: Bool?
     var contextualMatch: Bool?
 
+    var unfinished: Bool { manual && !confirmed }
+
     var conflictReason: String {
         if manual { return "Check your manual edit before confirming." }
         if attribute == .birth, candidates.contains(where: { first in
@@ -188,6 +190,8 @@ struct Review: Equatable, Codable {
             var saved = item
             if saved.candidates.contains(where: \.temporary) && !saved.confirmed {
                 // A competing temporary fact must never silently become a ready answer.
+                // After recovery we can no longer compare a correction with the discarded source.
+                if saved.manual { saved.fromTemporary = true }
                 saved.candidates = []
             } else {
                 if saved.fromTemporary { saved.chosen = nil }

@@ -936,6 +936,193 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(state(field.id), .conflict)
     }
 
+    func testInterruptedFillStaysOutOfCopies() async throws {
+        for fixtureName in ["Form", "Scan"] {
+            let url = try fixture(fixtureName)
+            let source = try Data(contentsOf: url)
+            let vault = makeVault()
+            let profile = try vault.save(Profile(name: fixtureName), creating: true)
+            let reader = try open(url, vault: vault)
+            defer { reader.close() }
+            let editor = try XCTUnwrap(reader.editor)
+            if fixtureName == "Scan" { try await scan(reader) }
+            try editor.propose(profile: profile, referenceIDs: [], note: "Email: once@example.org")
+            let name = try XCTUnwrap(editor.review?.items.first { $0.attribute == .name })
+            try editor.resolve(name.id, .manual("Kept"))
+            let email = try XCTUnwrap(editor.review?.items.first { $0.attribute == .email })
+            XCTAssertEqual(email.candidates.first?.value, "once@example.org")
+            let target = email.overlay.map(Editor.Target.text) ?? .field(email.id)
+            if let id = email.overlay {
+                editor.fill(try XCTUnwrap(editor.blanks(0).first { $0.id == id }), on: 0)
+            } else {
+                editor.select(target)
+            }
+            let partial = "once@example.or"
+            editor.update(partial)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while editor.dirty && !editor.saveFailed && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertFalse(editor.dirty)
+            XCTAssertEqual(editor.target, target)
+
+            // Reopen the autosave before the original window finishes the edit.
+            let reopened = try open(url, vault: makeVault())
+            defer { reopened.close() }
+            let restored = try XCTUnwrap(reopened.editor)
+            let draft = try XCTUnwrap(restored.draft)
+            XCTAssertEqual(email.value(in: draft.answers), partial)
+            XCTAssertEqual(restored.review?.items.first { $0.id == email.id }?.state, .conflict)
+            XCTAssertNil(try JSONEncoder().encode(draft).range(of: Data("once@example.org".utf8)))
+            XCTAssertTrue(reopened.view.blocksPrinting)
+            XCTAssertFalse(reopened.view.blockOutput?() == true)
+            try checkInterruptedOutput(source, draft: draft, email: email, partial: partial)
+            if let id = email.overlay {
+                XCTAssertThrowsError(try restored.refreshAutofill()) { error in
+                    XCTAssertEqual(error as? AutofillError, .unavailableFields)
+                }
+                try await scan(reopened)
+                restored.chosen = id
+                let fields = restored.blanks(0)
+                restored.changeLayout(fields.filter { $0.id != id }, on: 0)
+                XCTAssertNotNil(restored.message)
+                XCTAssertEqual(restored.draft?.answers, draft.answers)
+                restored.message = nil
+                restored.templates = TemplateStore(folder: root.appendingPathComponent("templates")) { [key] _ in key }
+                let replacement = try XCTUnwrap(fields.first { $0.id != id && $0.id != name.overlay })
+                try restored.templates.save([replacement], page: XCTUnwrap(reopened.scans?.pages[0]))
+                restored.previewTemplate(0)
+                restored.endPreview(apply: true)
+                XCTAssertEqual(restored.chosen, id)
+                XCTAssertNotNil(restored.message)
+                XCTAssertEqual(restored.draft?.answers, draft.answers)
+            }
+            try restored.refreshAutofill()
+            XCTAssertEqual(restored.review?.items.first { $0.id == email.id }?.state, .conflict)
+            restored.select(target)
+            XCTAssertEqual(restored.text, partial)
+            if email.overlay == nil {
+                restored.update("once@example.org")
+                restored.finish()
+            } else {
+                restored.finish()
+                XCTAssertTrue(reopened.view.blocksPrinting)
+                try restored.resolve(email.id, .manual("once@example.org"))
+            }
+            let completed = try XCTUnwrap(restored.draft)
+            XCTAssertEqual(restored.review?.items.first { $0.id == email.id }?.state, .confirmed)
+            XCTAssertFalse(reopened.view.blocksPrinting)
+            XCTAssertNotEqual(try previewDigest(source, completed), try previewDigest(source, draft))
+            let flat = try ExportJob(source: source, draft: completed, kind: .flat).render()
+            XCTAssertTrue(PDFDocument(data: flat)?.string?.contains("once@example.org") == true)
+            for item in try XCTUnwrap(restored.review?.pending) { try restored.resolve(item.id, .skip) }
+            XCTAssertEqual(restored.learningItems.map(\.id), [name.id])
+        }
+    }
+
+    private func previewDigest(_ source: Data, _ draft: Draft) throws -> Data {
+        var marked = draft
+        marked.answers.redactions = [RedactionRegion(page: 0, bounds: CGRect(x: 10, y: 10, width: 20, height: 20))]
+        let copy = try RedactedPDF.build(source: source, draft: marked, version: UUID())
+        return try XCTUnwrap(copy.proofs.first?.digest)
+    }
+
+    private func checkInterruptedOutput(_ source: Data, draft: Draft, email: ReviewItem, partial: String) throws {
+        let editable = try ExportJob(source: source, draft: draft, kind: .editable).render()
+        let copy = try XCTUnwrap(PDFDocument(data: editable))
+        let page = try XCTUnwrap(copy.page(at: 0))
+        let values = Form.widgets(copy).compactMap(\.widgetStringValue) + page.annotations.compactMap(\.contents)
+        XCTAssertFalse(values.contains(partial))
+        XCTAssertTrue(values.contains("Kept"))
+
+        // An omitted overlay must not suppress the underlying OCR line either.
+        let unit = draft.answers.layouts?[0]?.first { $0.id == email.overlay }?.unit
+        let lines = unit.map { [ScanLine(text: "Original", confidence: 1, unit: $0)] } ?? []
+        let scanPage = ScanPage(
+            crop: page.bounds(for: .cropBox), rotation: 0, fingerprint: Data(), lines: lines, fields: [], widgets: [])
+        let searchable = try SearchablePDF(source: source, digest: draft.digest, pages: [0: scanPage], draft: draft).render()
+        if email.overlay != nil { XCTAssertTrue(PDFDocument(data: searchable)?.string?.contains("Original") == true) }
+        let flat = try ExportJob(source: source, draft: draft, kind: .flat).render()
+        for data in [flat, searchable] {
+            let text = try XCTUnwrap(PDFDocument(data: data)?.string)
+            XCTAssertFalse(text.contains(partial))
+            XCTAssertTrue(text.contains("Kept"))
+        }
+        var clean = draft
+        email.put("", in: &clean.answers)
+        XCTAssertEqual(try previewDigest(source, draft), try previewDigest(source, clean))
+    }
+
+    func testUndoRecoversCommittedAnswerAfterInterruptedReplacement() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: profile, referenceIDs: [])
+        try editor.resolve("city", .manual("Madrid"))
+        editor.select(.field("city"))
+        editor.update("Par")
+        XCTAssertTrue(editor.flush())
+
+        let reopened = try open(url, vault: makeVault())
+        defer { reopened.close() }
+        let restored = try XCTUnwrap(reopened.editor)
+        XCTAssertNil(restored.draft?.answers.forOutput.fields["city"])
+        var source = SaveSource(url: url, stamp: try SourceStamp(url), count: 1)
+        source.draft = restored.draft
+        XCTAssertNil(source.appliedDraft)
+        restored.select(.field("city"))
+        restored.advance(1)
+        restored.finish()
+        XCTAssertNil(restored.draft?.answers.forOutput.fields["city"])
+        restored.select(.field("city"))
+        restored.finish(confirmRecovered: true)
+        XCTAssertEqual(restored.draft?.answers.forOutput.fields["city"], "Par")
+        restored.undo()
+        XCTAssertNil(restored.draft?.answers.forOutput.fields["city"])
+        restored.undo()
+        XCTAssertEqual(restored.draft?.answers.forOutput.fields["city"], "Madrid")
+        restored.undo(redo: true)
+        XCTAssertEqual(restored.draft?.answers.fields["city"], "Par")
+        XCTAssertNil(restored.draft?.answers.forOutput.fields["city"])
+        restored.select(.field("city"))
+        restored.update("Paris")
+        restored.finish(cancel: true)
+        XCTAssertEqual(restored.draft?.answers.fields["city"], "Par")
+        XCTAssertNil(restored.draft?.answers.forOutput.fields["city"])
+        restored.select(.field("city"))
+        restored.update("Paris")
+        restored.finish()
+        XCTAssertTrue(restored.flush())
+        XCTAssertEqual(try restored.store.restore()?.0.answers.forOutput.fields["city"], "Paris")
+    }
+
+    func testWhitespaceLeavesRequiredAnswerBlank() throws {
+        let form = try XCTUnwrap(PDFDocument(url: try fixture()))
+        let email = try XCTUnwrap(Form.widgets(form).first { $0.fieldName == "email" })
+        email.setValue(2, forAnnotationKey: .widgetFieldFlags)
+        let url = root.appendingPathComponent("Required.pdf")
+        try XCTUnwrap(form.dataRepresentation()).write(to: url)
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: profile, referenceIDs: [], note: "Email: once@example.org")
+        editor.select(.field("email"))
+        editor.update("   ")
+        editor.finish()
+        XCTAssertEqual(editor.requiredBlanks, 1)
+        XCTAssertEqual(editor.review?.items.first { $0.id == "email" }?.state, .missing)
+        let draft = try XCTUnwrap(editor.draft)
+        let data = try ExportJob(source: Data(contentsOf: url), draft: draft, kind: .editable).render()
+        let copy = try XCTUnwrap(PDFDocument(data: data))
+        let field = try XCTUnwrap(Form.widgets(copy).first { $0.fieldName == "email" })
+        XCTAssertEqual(field.widgetStringValue ?? "", "")
+    }
+
     func testTemporaryFillEditStaysOutOfLearningAfterRelaunch() throws {
         try checkTemporaryFact(manual: true)
     }

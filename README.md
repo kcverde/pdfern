@@ -98,6 +98,8 @@ For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Ant
 3. Close and reopen the same PDF. The answers and undo history should return. Use the ellipsis menu to discard the local working copy. Clearing Recents leaves saved work intact.
 4. Choose **Save As…** and pick a new filename. Editable PDF keeps compatible fields and text annotations. Flattened PDF paints them into the pages. Flattening does not redact sensitive content.
 
+If PDFern closes unexpectedly while you’re editing an Autofill answer, the working copy may reopen with unfinished text. It stays out of exports and redaction previews. Check the answer in **Review**, or select it in **Fill** and press Return or **Apply** to confirm it. Printing is paused until you resolve unfinished edits.
+
 If another copy of PDFern saves or discards the same draft, **Save conflict** means your local edits are still in this window. Review them before closing. A separate PDF made here may lack newer edits or redactions. To load the latest version, choose **Close Without Saving** and reopen the original. Avoid editing the same draft in older versions of PDFern, which can still overwrite newer work.
 
 ### Try a scanned form

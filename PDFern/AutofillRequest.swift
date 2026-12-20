@@ -7,7 +7,7 @@ enum AutofillError: LocalizedError {
         switch self {
         case .changed: "The document or its fields changed. Run Autofill again."
         case .unavailableFields:
-            "Some previously accepted fields are unavailable. Finish recognition or review those answers before trying again."
+            "Some fields with saved answers are unavailable. Finish recognition or review those answers before trying again."
         }
     }
 }
