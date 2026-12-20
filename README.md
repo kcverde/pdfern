@@ -104,6 +104,10 @@ For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Ant
 4. Choose **Save Blank Template**. Open a second copy of the same blank scan, press ⌘2 and select **Fields → Preview Template**. Check the orange outlines and choose **Apply Template**. Only matching page layouts are eligible. No answers travel with the template.
 5. Choose **Save As… → Searchable PDF** when recognition finishes. If pages are still pending, press ⌘2 to finish recognition and choose **Save Searchable PDF…** from the panel. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
 
+Removing a scanned field also removes its accepted Autofill answer. Applying a template does the same for the fields it replaces. Text you entered or corrected manually stays on the page. Undo restores the previous layout and answers together.
+
+If you removed fields in an older version, check the page before reusing the draft for another person. Earlier versions could leave answers behind as ordinary text. Click any unwanted text in **Fill** and choose **Remove**.
+
 During ordinary reading, PDFern recognizes the current page and reuses results as you navigate. Searching, opening Recognized Text and Fields, using Autofill or Review, or asking about other pages starts recognition across the document. Use **Stop** in the recognition panel to pause it and **Retry** to resume.
 
 Recognition results stay in memory while the document is open. Templates are encrypted locally and match the rendered blank page. A different scan or a changed revision can require a new layout. Detection targets rectangular single-line boxes. Use **Add Field** for missed locations.

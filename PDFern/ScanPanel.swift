@@ -123,7 +123,7 @@ private struct LayoutPanel: View {
         VStack(alignment: .leading, spacing: 9) {
             if editor.preview != nil {
                 Text(
-                    "Check the orange outlines. Applying replaces the field layout and keeps your answers in place."
+                    "Check the orange outlines. Applying replaces this page’s fields and removes their Autofill answers. Manual text stays in place."
                 )
                 HStack {
                     Button("Cancel") { editor.endPreview(apply: false) }
@@ -192,7 +192,8 @@ private struct LayoutPanel: View {
                             i + 1 == blanks.count
                         ).labelStyle(.iconOnly)
                         Spacer()
-                        Button("Remove Field") {
+                        let removesAnswer = editor.hasAutofillAnswer(blanks[i], on: index)
+                        Button(removesAnswer ? "Remove Field and Answer" : "Remove Field") {
                             editor.changeLayout(blanks.filter { $0.id != editor.chosen }, on: index)
                         }
                     }

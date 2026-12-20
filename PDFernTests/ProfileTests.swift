@@ -305,6 +305,134 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(editor.draft?.signatureRemoved, true)
     }
 
+    private func scan(_ reader: Reader) async throws {
+        reader.startScanning(frozen: nil)
+        let deadline = ContinuousClock.now + .seconds(60)
+        while reader.scans?.running == true && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(reader.scans?.ready == true)
+    }
+
+    func testRemovedScanFieldDoesNotCarryAnAnswerAcrossProfiles() async throws {
+        let url = try fixture("Scan")
+        let vault = makeVault()
+        let maya = try vault.save(Profile(name: "Maya", notes: "Full name: Maya Chen"), creating: true)
+        let ana = try vault.save(Profile(name: "Ana", notes: "Email: ana@example.org"), creating: true)
+        let reader = try open(url, vault: vault)
+        let editor = try XCTUnwrap(reader.editor)
+        try await scan(reader)
+        try editor.propose(profile: maya, referenceIDs: [], note: "Email: maya@example.org")
+        let email = try XCTUnwrap(editor.review?.items.first { $0.attribute == .email })
+        let field = try XCTUnwrap(editor.blanks(0).first { $0.id == email.overlay })
+        XCTAssertFalse(editor.hasAutofillAnswer(field, on: 0))
+        try editor.resolve(email.id, .source(XCTUnwrap(email.candidates.first?.id)))
+        XCTAssertTrue(editor.hasAutofillAnswer(field, on: 0))
+        let name = try XCTUnwrap(editor.review?.items.first { $0.attribute == .name })
+        try editor.resolve(name.id, .source(XCTUnwrap(name.candidates.first?.id)))
+        let nameField = try XCTUnwrap(editor.blanks(0).first { $0.id == name.overlay })
+        editor.fill(nameField, on: 0)
+        editor.update("Manual Name")
+        XCTAssertFalse(editor.hasAutofillAnswer(nameField, on: 0))
+        editor.changeLayout(editor.blanks(0).filter { $0.id != name.overlay }, on: 0)
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        XCTAssertTrue(page.annotations.contains { $0.contents == "maya@example.org" })
+        editor.changeLayout(editor.blanks(0).filter { $0.id != field.id }, on: 0)
+        XCTAssertFalse(page.annotations.contains { $0.contents == "maya@example.org" })
+        XCTAssertEqual(editor.draft?.answers.overlays.map(\.text), ["Manual Name"])
+        XCTAssertTrue(editor.flush())
+        reader.close()
+
+        let reopened = try open(url, vault: makeVault())
+        defer { reopened.close() }
+        let restored = try XCTUnwrap(reopened.editor)
+        try await scan(reopened)
+        XCTAssertEqual(restored.draft?.answers.overlays.map(\.text), ["Manual Name"])
+        restored.undo()
+        XCTAssertTrue(restored.blanks(0).contains(field))
+        let recovered = try XCTUnwrap(restored.review?.items.first { $0.id == email.id })
+        XCTAssertEqual(recovered.state, .confirmed)
+        XCTAssertTrue(recovered.fromTemporary)
+        XCTAssertNil(recovered.chosen)
+        XCTAssertTrue(recovered.candidates.isEmpty)
+        XCTAssertTrue(restored.hasAutofillAnswer(field, on: 0))
+        XCTAssertEqual(restored.draft?.answers.overlays.first { $0.id == field.id }?.text, "maya@example.org")
+        restored.undo(redo: true)
+        XCTAssertFalse(restored.blanks(0).contains(field))
+        XCTAssertFalse(try XCTUnwrap(restored.review).items.contains { $0.id == email.id })
+        XCTAssertEqual(restored.draft?.answers.overlays.map(\.text), ["Manual Name"])
+
+        // Remove again from recovered history, after session-only evidence has been stripped.
+        restored.undo()
+        restored.changeLayout(restored.blanks(0).filter { $0.id != field.id }, on: 0)
+        XCTAssertEqual(restored.draft?.answers.overlays.map(\.text), ["Manual Name"])
+
+        func checkCopies(containing values: [String]) throws {
+            for item in try XCTUnwrap(restored.review?.pending) { try restored.resolve(item.id, .skip) }
+            XCTAssertTrue(restored.review?.pending.isEmpty == true)
+            let draft = try XCTUnwrap(restored.draft)
+            for kind in ExportKind.allCases {
+                let data = try ExportJob(source: Data(contentsOf: url), draft: draft, kind: kind).render()
+                let copy = try XCTUnwrap(PDFDocument(data: data))
+                let page = try XCTUnwrap(copy.page(at: 0))
+                let annotations = page.annotations.compactMap(\.contents)
+                let text = page.string ?? ""
+                XCTAssertFalse(text.contains("maya@example.org"))
+                XCTAssertFalse(annotations.contains("maya@example.org"))
+                for value in values {
+                    XCTAssertTrue(kind == .flat ? text.contains(value) : annotations.contains(value))
+                }
+            }
+        }
+        try restored.propose(profile: ana, referenceIDs: [])
+        try checkCopies(containing: ["Manual Name"])
+        let replacement = BlankField(unit: field.unit, role: .email)
+        restored.changeLayout(restored.blanks(0) + [replacement], on: 0)
+        try restored.propose(profile: ana, referenceIDs: [])
+        let item = try XCTUnwrap(restored.review?.items.first { $0.overlay == replacement.id })
+        let candidate = try XCTUnwrap(item.candidates.first)
+        XCTAssertEqual(candidate.value, "ana@example.org")
+        try restored.resolve(item.id, .source(candidate.id))
+        try checkCopies(containing: ["Manual Name", "ana@example.org"])
+    }
+
+    func testReplacingScanLayoutRemovesOnlyAutofillAnswers() async throws {
+        let url = try fixture("Scan")
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya", notes: notes), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try await scan(reader)
+        let page = try XCTUnwrap(reader.scans?.pages[0])
+        editor.templates = TemplateStore(folder: root.appendingPathComponent("templates")) { [key] _ in key }
+        try editor.propose(profile: profile, referenceIDs: [])
+        let email = try XCTUnwrap(editor.review?.items.first { $0.attribute == .email })
+        let name = try XCTUnwrap(editor.review?.items.first { $0.attribute == .name })
+        try editor.resolve(email.id, .source(XCTUnwrap(email.candidates.first?.id)))
+        try editor.resolve(name.id, .manual("Manual Name"))
+        let before = try XCTUnwrap(editor.draft?.answers)
+        let emailField = try XCTUnwrap(editor.blanks(0).first { $0.id == email.overlay })
+        let nameField = try XCTUnwrap(editor.blanks(0).first { $0.id == name.overlay })
+        try editor.templates.save([emailField, nameField], page: page)
+        editor.previewTemplate(0)
+        editor.endPreview(apply: true)
+        XCTAssertNotNil(editor.message)
+        XCTAssertEqual(editor.draft?.answers, before)
+
+        editor.message = nil
+        try editor.templates.save([emailField], page: page)
+        editor.previewTemplate(0)
+        editor.endPreview(apply: true)
+        XCTAssertNil(editor.message)
+        XCTAssertEqual(editor.blanks(0).map(\.role), [.email])
+        XCTAssertNotEqual(editor.blanks(0).first?.id, emailField.id)
+        XCTAssertEqual(editor.draft?.answers.overlays.map(\.text), ["Manual Name"])
+        XCTAssertTrue(editor.review?.items.isEmpty == true)
+        editor.undo()
+        XCTAssertEqual(editor.draft?.answers, before)
+    }
+
     func testScanRequiresReviewAndMapsRealFields() async throws {
         let url = try fixture("Scan")
         let vault = makeVault()
@@ -312,11 +440,7 @@ final class ProfileTests: XCTestCase {
         let reader = try open(url, vault: vault)
         defer { reader.close() }
         let editor = try XCTUnwrap(reader.editor)
-        reader.startScanning(frozen: nil)
-        let deadline = ContinuousClock.now + .seconds(60)
-        while reader.scans?.running == true && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await scan(reader)
         try editor.propose(profile: profile, referenceIDs: [])
         XCTAssertEqual(editor.review?.items.count, 8)
         XCTAssertTrue(editor.review?.ready.isEmpty == true)

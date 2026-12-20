@@ -418,6 +418,12 @@ final class Editor {
         addingField = true
     }
 
+    func hasAutofillAnswer(_ field: BlankField, on index: Int) -> Bool {
+        review?.items.contains {
+            $0.page == index && $0.overlay == field.id && $0.confirmed && !$0.manual && !$0.skipped
+        } == true
+    }
+
     func changeLayout(_ fields: [BlankField], on index: Int) {
         guard let scan = scans?.pages[index], let stamp, let prepared else { return }
         addingField = false
@@ -454,8 +460,11 @@ final class Editor {
             if let i = next.overlays.firstIndex(where: { $0.id == field.id && $0.page == index }) {
                 if let replacement = fields.first(where: { $0.id == field.id }) {
                     next.overlays[i].bounds = scan.pageRect(replacement.unit)
+                } else if hasAutofillAnswer(field, on: index) {
+                    // Use the original review before the guide and its provenance disappear together.
+                    next.overlays.remove(at: i)
                 } else {
-                    // Removing a guide never silently removes a filled answer.
+                    // Keep manual text independently editable when its guide is gone.
                     next.overlays[i].id = UUID()
                 }
             }
@@ -493,9 +502,12 @@ final class Editor {
         preview = nil
         previewPage = nil
         if apply {
+            // Template fields have fresh IDs. Only text that survives replacement can collide.
+            let removedAnswers = Set(blanks(index).filter { hasAutofillAnswer($0, on: index) }.map(\.id))
             if let scan = scans?.pages[index],
                 draft?.answers.overlays.contains(where: { answer in
-                    answer.page == index && fields.contains { scan.pageRect($0.unit).intersects(answer.bounds) }
+                    answer.page == index && !removedAnswers.contains(answer.id)
+                        && fields.contains { scan.pageRect($0.unit).intersects(answer.bounds) }
                 }) == true
             {
                 message = "A template field overlaps an existing answer. Apply the template to a blank copy."
