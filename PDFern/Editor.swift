@@ -878,6 +878,20 @@ final class Editor {
     }
 
     func finish(cancel: Bool = false, confirmRecovered: Bool = false) {
+        // Only Apply or Return may accept an untouched suggestion. Show the evidence
+        // for uncertain matches, even when there is just one possible value.
+        if confirmRecovered, !cancel, let target, let item = review?.items.first(where: target.matches),
+            !text.isEmpty, item.previewValue == text
+        {
+            endEditing()
+            if item.state == .ready && reviewIsCurrent {
+                do { try acceptReady(only: item.id) } catch { message = error.localizedDescription }
+            } else {
+                openInspector(.review)
+                if inspector == .review { locate(item) }
+            }
+            return
+        }
         if !cancel { confirmPendingEdit(confirmRecovered: confirmRecovered) }
         if cancel, let baseline, var current = draft, current.answers != baseline {
             current.answers = baseline
@@ -1487,13 +1501,14 @@ extension Editor {
         view.go(to: item.bounds, on: page)
     }
 
-    func acceptReady() throws {
+    func acceptReady(only fieldID: String? = nil) throws {
         guard var next = draft?.answers, var review = next.review, reviewIsCurrent else {
             throw CopyError.staleProfile
         }
-        for i in review.items.indices where review.items[i].state == .ready {
+        for i in review.items.indices {
             let item = review.items[i]
-            guard let fact = item.candidates.first, fits(fact.value, item), item.value(in: next).isEmpty else {
+            guard fieldID == nil || fieldID == item.id, item.state == .ready,
+                let fact = item.candidates.first, fits(fact.value, item), item.value(in: next).isEmpty else {
                 continue
             }
             item.put(fact.value, in: &next)
@@ -1503,7 +1518,7 @@ extension Editor {
         }
         next.review = review
         commit(next)
-        if let id = selectedReviewID, !review.pending.contains(where: { $0.id == id }) {
+        if fieldID == nil, let id = selectedReviewID, !review.pending.contains(where: { $0.id == id }) {
             advanceReview(in: review)
         }
     }

@@ -1025,6 +1025,13 @@ final class ProfileTests: XCTestCase {
         let name = try XCTUnwrap(review.items.first { $0.id == "fullName" })
         XCTAssertEqual(name.candidates.first?.model, "Fixture")
         XCTAssertEqual(name.state, .conflict)
+        editor.closeInspector()
+        editor.select(.field("fullName"))
+        XCTAssertEqual(editor.text, "Maya Chen")
+        editor.finish(confirmRecovered: true)
+        XCTAssertEqual(editor.inspector, .review)
+        XCTAssertEqual(editor.selectedReviewID, name.id)
+        XCTAssertNil(editor.draft?.answers.fields[name.id])
         var region = try XCTUnwrap(review.items.first { $0.id == "stateZip" })
         XCTAssertEqual(try XCTUnwrap(region.candidates.first).value, "SW1A 1AA")
         region.candidates[0].model = "Fixture"
@@ -1036,6 +1043,46 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(editor.draft?.answers.fields["city"], "Portland")
         XCTAssertNil(editor.draft?.answers.fields["fullName"])
         XCTAssertNil(editor.draft?.answers.fields["stateZip"])
+    }
+
+    func testApplyConfirmsOnlyTheDisplayedReadyAnswer() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya", notes: "Full name: Maya Chen"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: profile, referenceIDs: [], note: "Email: once@example.org")
+        editor.closeInspector()
+        let email = try XCTUnwrap(editor.review?.ready.first { $0.id == "email" })
+        editor.select(.field(email.id))
+        editor.advance(1)
+        editor.finish()
+        editor.select(.field(email.id))
+        editor.finish(cancel: true)
+        XCTAssertTrue(editor.draft?.answers.fields.isEmpty == true)
+
+        editor.select(.field(email.id))
+        XCTAssertEqual(editor.text, "once@example.org")
+        editor.finish(confirmRecovered: true)
+        let draft = try XCTUnwrap(editor.draft)
+        let accepted = try XCTUnwrap(draft.answers.review?.items.first { $0.id == email.id })
+        XCTAssertTrue(accepted.confirmed && !accepted.manual && accepted.fromTemporary)
+        XCTAssertEqual(accepted.chosen, email.candidates.first?.id)
+        XCTAssertEqual(draft.answers.forOutput.fields, ["email": "once@example.org"])
+        let data = try ExportJob(source: Data(contentsOf: url), draft: draft, kind: .editable).render()
+        let copy = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertEqual(Form.widgets(copy).first { $0.fieldName == "email" }?.widgetStringValue, "once@example.org")
+        editor.undo()
+        XCTAssertTrue(editor.draft?.answers.fields.isEmpty == true)
+        XCTAssertEqual(editor.proposal(email.id), "once@example.org")
+
+        editor.select(.field("fullName"))
+        var changed = profile
+        changed.notes = "Full name: Maya Smith"
+        try vault.save(changed)
+        editor.finish(confirmRecovered: true)
+        XCTAssertTrue(editor.draft?.answers.fields.isEmpty == true)
     }
 
     func testFillNavigationCommitsOneUndoStepPerField() throws {
