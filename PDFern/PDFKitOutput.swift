@@ -23,7 +23,10 @@ enum PDFKitOutput {
             let parts = line.split(separator: " ")
             guard parts.count == 3, let generation = Int(parts[1]), let position = Int(parts[0])
             else { throw CopyError.invalidOutput }
-            if parts[2] == "f" { continue }
+            if parts[2] == "f" {
+                lines[index + 2] = try entry(position, generation, "f")
+                continue
+            }
             guard parts[2] == "n", position > 0, position < offset else { throw CopyError.invalidOutput }
             objects.append((index, generation, position))
         }
@@ -36,7 +39,7 @@ enum PDFKitOutput {
             let bytes = data[object.position..<end]
             let prefix = "\(object.number) \(object.generation) obj"
             guard bytes.starts(with: prefix.utf8) else { throw CopyError.invalidOutput }
-            lines[object.number + 2] = String(format: "%010lld %05d n ", Int64(result.count), object.generation)
+            lines[object.number + 2] = try entry(result.count, object.generation, "n")
             let dictionary = bytes.dropFirst(prefix.utf8.count).drop(while: space)
             if dictionary.starts(with: "<<".utf8) {
                 let key = dictionary.dropFirst(2).drop(while: space)
@@ -72,6 +75,13 @@ enum PDFKitOutput {
         result.append(data[header.lowerBound..<start.upperBound])
         result.append(contentsOf: "\n\(newOffset)\n%%EOF\n".utf8)
         return result
+    }
+
+    // Both free-list links and object offsets need 19 bytes before the final LF.
+    private static func entry(_ position: Int, _ generation: Int, _ flag: String) throws -> String {
+        guard (0...9_999_999_999).contains(position), (0...65535).contains(generation)
+        else { throw CopyError.invalidOutput }
+        return String(format: "%010lld %05d ", Int64(position), Int32(generation)) + flag + " "
     }
 
     private static func space(_ byte: UInt8) -> Bool { [9, 10, 13, 32].contains(byte) }

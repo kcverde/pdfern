@@ -332,6 +332,62 @@ final class ToolTests: XCTestCase {
         return Data(pdf.utf8)
     }
 
+    func testFontLengthRepairPreservesClassicXrefEntries() throws {
+        for eol in ["\n", "\r\n"] {
+            func fixture(length: String, previous: String = "", free: String = "0000000000 00003 f") -> Data {
+                var pdf = "%PDF-1.6\(eol)"
+                func object(_ id: String, _ body: String) -> String {
+                    let offset = pdf.utf8.count
+                    pdf += "\(id) obj\(eol)\(body)\(eol)endobj\(eol)"
+                    return String(format: "%010d", offset)
+                }
+                let catalog = object("1 0", "<< /Type /Catalog /Pages 2 0 R >>")
+                let pages = object("2 0", "<< /Type /Pages /Count 1 /Kids [3 7 R] >>")
+                let font = object("5 0", "<< /Length1 4\(length) >>\(eol)stream\(eol)abcd\(eol)endstream")
+                let page = object(
+                    "3 7", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>")
+                let xref = pdf.utf8.count
+                let rows = [
+                    "0000000004 65535 f", "\(catalog) 00000 n", "\(pages) 00000 n",
+                    "\(page) 00007 n", free, "\(font) 00000 n",
+                ]
+                pdf += "xref\(eol)0 6\(eol)"
+                for row in rows { pdf += row + (eol == "\n" ? " \n" : "\r\n") }
+                pdf += "trailer\(eol)<< /Size 6 /Root 1 0 R\(previous) >>\(eol)"
+                pdf += "startxref\(eol)\(xref)\(eol)%%EOF\(eol)"
+                return Data(pdf.utf8)
+            }
+
+            let repaired = try PDFKitOutput.completeFontLengths(fixture(length: ""))
+            XCTAssertTrue(repaired.contains(Data("/Length1 4 /Length 4 >>".utf8)))
+            let table = try XCTUnwrap(repaired.range(of: Data("xref\n0 6\n".utf8)))
+            let trailer = try XCTUnwrap(repaired.range(of: Data("trailer".utf8)))
+            let entries = repaired[table.upperBound..<trailer.lowerBound]
+            XCTAssertEqual(entries.count, 6 * 20)
+            XCTAssertEqual(entries.last, 10)
+            let rows = entries.split(separator: 10)
+            XCTAssertEqual(rows.map { $0.count + 1 }, [20, 20, 20, 20, 20, 20])
+            let end = Data("startxref\n\(table.lowerBound)\n%%EOF\n".utf8)
+            XCTAssertEqual(repaired.suffix(end.count), end)
+            guard rows.count == 6 else { continue }
+            XCTAssertEqual(String(decoding: rows[0], as: UTF8.self), "0000000004 65535 f ")
+            XCTAssertEqual(String(decoding: rows[4], as: UTF8.self), "0000000000 00003 f ")
+            for (number, generation) in [(1, 0), (2, 0), (3, 7), (5, 0)] {
+                let header = Data("\(number) \(generation) obj".utf8)
+                let offset = try XCTUnwrap(repaired.range(of: header)).lowerBound
+                let expected = String(format: "%010d %05d n ", offset, generation)
+                XCTAssertEqual(String(decoding: rows[number], as: UTF8.self), expected)
+            }
+
+            let complete = fixture(length: " /Length 4")
+            XCTAssertEqual(try PDFKitOutput.completeFontLengths(complete), complete)
+            XCTAssertThrowsError(try PDFKitOutput.completeFontLengths(fixture(length: "", previous: " /Prev 12")))
+            for invalid in ["10000000000 00003 f", "0000000000 100000 f"] {
+                XCTAssertThrowsError(try PDFKitOutput.completeFontLengths(fixture(length: "", free: invalid)))
+            }
+        }
+    }
+
     func testSaveVerificationAllowsOnlySubPointRounding() throws {
         func document(width: String = "595.2756", inset: String = "12.1234", rotation: Int = 0) throws
             -> PDFDocument
