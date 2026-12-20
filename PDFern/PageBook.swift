@@ -2,13 +2,14 @@ import PDFKit
 import UniformTypeIdentifiers
 
 enum BookError: LocalizedError {
-    case empty, selection, password, signed, source, image, failed
+    case empty, selection, password, signed, review, source, image, failed
     var errorDescription: String? {
         switch self {
         case .empty: "Keep at least one page in the document."
         case .selection: "Enter page numbers or ranges within this document, such as 1, 3-5."
         case .password: "Choose matching passwords of 8–100 printable ASCII characters."
         case .signed: "Remove applied signatures before rearranging pages. You can sign the resulting copy."
+        case .review: "Resolve pending answers and signature changes before rearranging pages."
         case .source: "Only unencrypted, editable PDFs without certificate signatures can be assembled."
         case .image: "This image couldn’t be converted, or the requested output is too large."
         case .failed: "The output could not be verified. No file was replaced."
@@ -29,6 +30,7 @@ struct BookPage: Identifiable, Equatable {
     let index: Int
     let name: String
     let size: CGSize
+    var exportSuffix = ""
     var rotation = 0
     var inset = 0
     var bookmark = ""
@@ -88,7 +90,14 @@ struct PageBook {
         if pages.isEmpty { side = 1 - side }
     }
 
-    mutating func append(_ data: Data, name: String) throws {
+    func exportSuffix(for indices: IndexSet) -> String {
+        for i in indices where pages.indices.contains(i) && !pages[i].exportSuffix.isEmpty {
+            return pages[i].exportSuffix
+        }
+        return ""
+    }
+
+    mutating func append(_ data: Data, name: String, exportSuffix: String = "") throws {
         guard let pdf = PDFDocument(data: data), pdf.pageCount > 0 else { throw BookError.source }
         do { try Form.supported(pdf, allowRotation: true) } catch { throw BookError.source }
         var labels = [Int: [String]]()
@@ -111,7 +120,7 @@ struct PageBook {
                 throw BookError.source
             }
             return BookPage(
-                source: sources.count, index: i, name: name, size: size,
+                source: sources.count, index: i, name: name, size: size, exportSuffix: exportSuffix,
                 bookmark: labels[i]?.joined(separator: " · ") ?? "")
         }
         sources.append(data)

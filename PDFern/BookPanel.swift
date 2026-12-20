@@ -2,20 +2,27 @@ import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension PageBook {
+    @MainActor @discardableResult
+    mutating func append(_ reader: Reader) throws -> Bool {
+        guard let editor = reader.editor else { throw BookError.source }
+        guard let source = try editor.pageSource() else { return false }
+        try append(source.data, name: reader.url.lastPathComponent, exportSuffix: source.suffix)
+        return true
+    }
+}
+
 struct BookSession: Identifiable {
     let id = UUID()
     let source: URL?
     let initial: PageBook
     let companion: Reader?
 
-    @MainActor init(reader: Reader? = nil, companion: Reader? = nil) throws {
+    @MainActor init?(reader: Reader? = nil, companion: Reader? = nil) throws {
         self.companion = companion
         source = reader?.url
         var book = PageBook()
-        if let reader {
-            guard let editor = reader.editor else { throw BookError.source }
-            try book.append(editor.pageSource(), name: reader.url.lastPathComponent)
-        }
+        if let reader, try !book.append(reader) { return nil }
         initial = book
     }
 }
@@ -135,9 +142,9 @@ struct BookPanel: View {
                     selected = min(selected + 1, book.pages.count - 1)
                 }
             }
-            if let other = session.companion, let editor = other.editor {
+            if let other = session.companion, other.editor != nil {
                 Button("Add Other Pane") {
-                    perform { try book.append(editor.pageSource(), name: other.url.lastPathComponent) }
+                    perform { try book.append(other) }
                 }
             }
         }
@@ -223,6 +230,10 @@ struct BookPanel: View {
             }.pickerStyle(.segmented)
             TextField("All pages, or 1, 3-5", text: $range)
             Text(indices.map { "\($0.count) of \(book.pages.count) pages" } ?? "Invalid range").font(.caption)
+            if let indices, !book.exportSuffix(for: indices).isEmpty {
+                Label("Draft · Required fields left blank", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).font(.caption)
+            }
             if format == "PDF" {
                 Picker("Quality", selection: $quality) {
                     ForEach(Quality.allCases, id: \.self) { Text($0.rawValue) }
@@ -348,8 +359,8 @@ struct BookPanel: View {
         }
     }
     private func save() {
-        guard let bytes = result else { return }
-        let name = "Document-" + (book.side == 0 ? "A" : "B")
+        guard let bytes = result, let indices else { return }
+        let name = "Document-" + (book.side == 0 ? "A" : "B") + book.exportSuffix(for: indices)
         if format == "PDF" {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = name + ".pdf"
@@ -358,7 +369,7 @@ struct BookPanel: View {
             perform {
                 try PDFDestinationWriter.write(to: url, original: session.source) { bytes }
                 status = "Saved \(url.lastPathComponent)"
-                if indices?.count == book.pages.count { saved[book.side] = book.pages }
+                if indices.count == book.pages.count { saved[book.side] = book.pages }
             }
         } else {
             let panel = NSOpenPanel()
@@ -366,7 +377,7 @@ struct BookPanel: View {
             panel.canChooseFiles = false
             panel.canCreateDirectories = true
             panel.prompt = "Export Images"
-            guard panel.runModal() == .OK, let folder = panel.url, let indices else { return }
+            guard panel.runModal() == .OK, let folder = panel.url else { return }
             let quality = format == "JPEG" ? jpeg : nil
             let resolution = dpi
             let output = folder.appendingPathComponent(name + "-" + UUID().uuidString.prefix(6))

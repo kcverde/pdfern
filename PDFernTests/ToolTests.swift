@@ -10,6 +10,162 @@ final class ToolTests: XCTestCase {
         try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Northbank-" + name, withExtension: "pdf"))
     }
 
+    private func requiredForm() throws -> Reader {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let form = try XCTUnwrap(PDFDocument(url: sample()))
+        let name = try XCTUnwrap(Form.widgets(form).first { $0.fieldName == "fullName" })
+        name.setValue(2, forAnnotationKey: .widgetFieldFlags)
+        let url = root.appendingPathComponent("Required.pdf")
+        try XCTUnwrap(form.dataRepresentation()).write(to: url)
+        let key = SymmetricKey(size: .bits256)
+        let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { _ in key }
+        let vault = ProfileVault(file: root.appendingPathComponent("people")) { _ in key }
+        let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+        reader.editor = try Editor.preparedFixture(
+            url: url, view: reader.view, store: store, profileVault: vault)
+        reader.editor?.presentDraftAlert = { _ in
+            XCTFail("Unexpected draft warning")
+            return .alertFirstButtonReturn
+        }
+        return reader
+    }
+
+    func testOrganizerRequiresDraftConsentForEditedForm() throws {
+        let reader = try requiredForm()
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        editor.select(.field("city"))
+        editor.update("Portland")
+        XCTAssertEqual(editor.requiredBlanks, 1)
+        var prompts = 0
+        editor.presentDraftAlert = { alert in
+            prompts += 1
+            XCTAssertTrue(alert.informativeText.contains("One required field is blank"))
+            XCTAssertEqual(alert.buttons.map(\.title), ["Cancel", "Continue with Draft"])
+            return .alertFirstButtonReturn
+        }
+        reader.organize()
+        XCTAssertNil(reader.book)
+        XCTAssertNil(editor.message)
+        XCTAssertEqual(prompts, 1)
+
+        editor.presentDraftAlert = { _ in .alertSecondButtonReturn }
+        reader.saveAs()
+        let ordinary = try XCTUnwrap(reader.saveSession?.source)
+        XCTAssertEqual(ordinary.suffix, " - DRAFT")
+        reader.saveSession = nil
+        reader.organize()
+        let book = try XCTUnwrap(reader.book?.initial)
+        let all = IndexSet(book.pages.indices)
+        XCTAssertEqual(book.exportSuffix(for: all), ordinary.suffix)
+        let data = try book.render(indices: all, quality: .original, password: "")
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertEqual(Form.widgets(pdf).first { $0.fieldName == "city" }?.widgetStringValue, "Portland")
+        XCTAssertEqual(editor.requiredBlanks, 1)
+    }
+
+    func testOrganizerSkipsAndFinalManualAnswer() throws {
+        let reader = try requiredForm()
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let profile = try editor.vault.save(Profile(name: "Example", notes: ""), creating: true)
+        try editor.propose(profile: profile, referenceIDs: [])
+        XCTAssertThrowsError(try editor.pageSource())
+        for item in try XCTUnwrap(editor.review).pending {
+            try editor.resolve(item.id, .skip)
+        }
+        XCTAssertTrue(try XCTUnwrap(editor.review).pending.isEmpty)
+        editor.presentDraftAlert = { _ in .alertSecondButtonReturn }
+        XCTAssertEqual(try editor.pageSource()?.suffix, " - DRAFT")
+
+        editor.select(.field("fullName"))
+        editor.update("Maya Chen")
+        XCTAssertEqual(editor.review?.pending.map(\.id), ["fullName"])
+        let source = try XCTUnwrap(editor.pageSource())
+        XCTAssertEqual(source.suffix, "")
+        XCTAssertEqual(editor.requiredBlanks, 0)
+        XCTAssertTrue(try XCTUnwrap(editor.review).pending.isEmpty)
+        let pdf = try XCTUnwrap(PDFDocument(data: source.data))
+        XCTAssertEqual(Form.widgets(pdf).first { $0.fieldName == "fullName" }?.widgetStringValue, "Maya Chen")
+    }
+
+    func testOrganizerWaitsForFieldEditorToCommit() throws {
+        final class FieldEditor: NSView {
+            override var acceptsFirstResponder: Bool { true }
+            var commit: (() -> Void)?
+            override func resignFirstResponder() -> Bool {
+                guard let commit else { return false }
+                commit()
+                return true
+            }
+        }
+        let reader = try requiredForm()
+        let window = NSWindow(
+            contentRect: reader.view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = reader.view
+        defer {
+            window.close()
+            reader.close()
+        }
+        let editor = try XCTUnwrap(reader.editor)
+        editor.select(.field("fullName"))
+        let field = FieldEditor()
+        reader.view.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertNil(try editor.pageSource())
+        XCTAssertEqual(editor.target, .field("fullName"))
+
+        field.commit = { [weak editor] in editor?.update("Maya Chen") }
+        let source = try XCTUnwrap(editor.pageSource())
+        XCTAssertEqual(source.suffix, "")
+        let pdf = try XCTUnwrap(PDFDocument(data: source.data))
+        XCTAssertEqual(Form.widgets(pdf).first { $0.fieldName == "fullName" }?.widgetStringValue, "Maya Chen")
+    }
+
+    func testOrganizerTemplateAndCompanionDraft() throws {
+        let reader = try requiredForm()
+        let other = try requiredForm()
+        defer {
+            reader.close()
+            other.close()
+        }
+        let editor = try XCTUnwrap(other.editor)
+        editor.select(.field("city"))
+        editor.update("Portland")
+        reader.organize(beside: other)
+        let session = try XCTUnwrap(reader.book)
+        var book = session.initial
+        XCTAssertEqual(book.sources, [try Data(contentsOf: reader.url)])
+        try book.change { $0[0].rotation = 90 }
+        let companion = try XCTUnwrap(session.companion)
+        editor.presentDraftAlert = { _ in .alertFirstButtonReturn }
+        XCTAssertFalse(try book.append(companion))
+        XCTAssertEqual(book.sources.count, 1)
+        XCTAssertEqual(book.pages.count, 1)
+        editor.presentDraftAlert = { _ in .alertSecondButtonReturn }
+        XCTAssertTrue(try book.append(companion))
+        XCTAssertEqual(book.exportSuffix(for: IndexSet(integer: 0)), "")
+        XCTAssertEqual(book.exportSuffix(for: IndexSet(book.pages.indices)), " - DRAFT")
+        try book.transfer(IndexSet(integer: 1), move: true)
+        XCTAssertEqual(book.exportSuffix(for: IndexSet(book.pages.indices)), "")
+        book.side = 1
+        XCTAssertEqual(book.exportSuffix(for: IndexSet(book.pages.indices)), " - DRAFT")
+    }
+
+    func testOrganizerBlocksOverflowBeforeDraftConsent() throws {
+        let reader = try requiredForm()
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let city = try XCTUnwrap(editor.fields.first { $0.id == "city" })
+        editor.select(.field(city.id))
+        editor.update(String(repeating: "W", count: city.limit > 0 ? city.limit : 200))
+        XCTAssertTrue(editor.overflow)
+        XCTAssertThrowsError(try editor.pageSource()) { XCTAssertEqual($0 as? CopyError, .overflow) }
+    }
+
     func testAssemblyAndIndependentWidgets() throws {
         var book = PageBook()
         let input = try Data(contentsOf: sample())
@@ -144,6 +300,7 @@ final class ToolTests: XCTestCase {
         editor.previewMark(
             VisualSignature(
                 art: try .typed("Example"), page: 0, bounds: CGRect(x: 45, y: 85, width: 144, height: 36)))
+        XCTAssertThrowsError(try editor.pageSource())
         try editor.approveMark()
         XCTAssertThrowsError(try editor.pageSource())
         reader.editor = editor
@@ -157,6 +314,7 @@ final class ToolTests: XCTestCase {
         editor.replaceMark(
             PageMark(page: 0, tool: .oval, bounds: CGRect(x: 70, y: 110, width: 140, height: 50), ink: .blue))
         XCTAssertNil(editor.draft?.signatures)
+        XCTAssertThrowsError(try editor.pageSource())
         editor.undo()
         XCTAssertNil(editor.draft?.signatures)
         XCTAssertTrue(editor.flush())
