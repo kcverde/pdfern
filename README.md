@@ -31,12 +31,19 @@ Quit PDFern before dragging the new copy into Applications. Local builds do not 
 | ⇧⌘F · Fill Form | Open the field editor. Use Tab and Shift-Tab to move between fields. |
 | ⌘7 · Autofill | Check detected fields, pick a profile and review suggested answers. |
 | ⇧⌘R · Review Answers | Jump between unresolved answers with ⌃⌘↑ and ⌃⌘↓. |
-| ⇧⌘S · Sign | Prepare a signature for explicit approval. |
+| ⌘S · Save | Save pending changes to the encrypted local working copy. Autosave stays on. |
+| ⇧⌘S · Save As | Save a separate PDF, even before making edits. Choose a format, quality and optional password. |
+| ⇧⌘E · Export | Save all pages or a range as PNG or JPEG files in a new folder. |
+| ⌥⌘S · Sign | Prepare a signature for explicit approval. |
 | ⌘6 · Open Beside | Choose another PDF. Click a pane or its title to target it. Zoom independently, enable Sync scroll, or separate the windows again. |
 
 Markup is part of the encrypted working copy. The page organizer is a temporary workspace. Save each assembled PDF before closing it. The original and the existing draft are unchanged. To start from images alone, choose **Create PDF from Images or Files** in Recents. Crops and markup never securely erase content.
 
-For PDF output, choose Original, Balanced or Smaller and optionally require an opening password. **Prepare Preview** builds the file, checks it, and shows its actual size. PDFern does not save the export password. PNG and JPEG outputs are unencrypted. Use a new destination for every export. Protected inputs remain read-only.
+For PDF output, choose Original, Balanced or Smaller. In the organizer, **Prepare Preview** builds the file, checks it, and shows its actual size. PNG and JPEG outputs are unencrypted. Use a new destination for every copy.
+
+### Save a PDF without its opening password
+
+After unlocking a supported PDF with full permissions, choose **File → Save As…** (⇧⌘S). Re-enter the current password, uncheck **Require password to open the copy**, and choose **Choose Location…**. Save under a new name. The original stays encrypted and read-only. PDFern doesn’t store the password. To protect the copy, leave the box checked and enter and confirm a new password. Recognition and editing remain unavailable on the encrypted original.
 
 ### Redact · synthetic evaluation only
 
@@ -87,7 +94,7 @@ For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Ant
 1. Open [the interactive form](Reference/Northbank-Form.pdf). Click Full name and type a fictional answer in the edit bar. Press Return to finish or Escape to cancel.
 2. Choose **Add Text**, click a blank area and enter some text. Click the text again to change or remove it. Try the Undo and Redo arrows.
 3. Close and reopen the same PDF. The answers and undo history should return. Use the ellipsis menu to discard the local working copy. Clearing Recents leaves saved work intact.
-4. Choose **Export** and pick a new filename. Editable PDF keeps compatible fields and text annotations. Flattened PDF paints them into the pages. Flattening does not redact sensitive content.
+4. Choose **Save As…** and pick a new filename. Editable PDF keeps compatible fields and text annotations. Flattened PDF paints them into the pages. Flattening does not redact sensitive content.
 
 ### Try a scanned form
 
@@ -95,7 +102,7 @@ For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Ant
 2. Press ⌘2 or choose **View → Recognized Text and Fields**. In **Text**, select and copy a line or use the target icon to locate it on the page. Automatic language detection can be overridden with English or Spanish.
 3. Switch to **Fields**. Click a box to fill it. Drag the outline to move it or use its right edge to resize. The sidebar also offers position and size controls, roles, reading order, and manual field creation and removal.
 4. Choose **Save Blank Template**. Open a second copy of the same blank scan, press ⌘2 and select **Fields → Preview Template**. Check the orange outlines and choose **Apply Template**. Only matching page layouts are eligible. No answers travel with the template.
-5. Choose **Export → Searchable PDF** when recognition finishes. If pages are still pending, choose **Prepare Searchable PDF** to open the recognition panel and export from there once it finishes. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
+5. Choose **Save As… → Searchable PDF** when recognition finishes. If pages are still pending, press ⌘2 to finish recognition and choose **Save Searchable PDF…** from the panel. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
 
 During ordinary reading, PDFern recognizes the current page and reuses results as you navigate. Searching, opening Recognized Text and Fields, using Autofill or Review, or asking about other pages starts recognition across the document. Use **Stop** in the recognition panel to pause it and **Retry** to resume.
 

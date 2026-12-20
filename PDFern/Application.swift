@@ -172,6 +172,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     default: continue
                     }
                 }
+                var unlockedSource: SourceStamp?
                 let display: PDFDocument
                 var prepared: Editor.Prepared?
                 if let saved {
@@ -181,11 +182,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     guard let frozen = PDFDocument(data: saved.1) else { throw CopyError.unavailable }
                     display = frozen
                 } else {
+                    let stamp = try? SourceStamp(url)
                     display = try Self.load(url)
-                    if display.isLocked && !unlock(display, name: url.lastPathComponent) { continue }
+                    if display.isLocked {
+                        guard unlock(display, name: url.lastPathComponent) else { continue }
+                        if !readOnly, let stamp, (try? SourceStamp(url)) == stamp { unlockedSource = stamp }
+                    }
                 }
                 guard display.pageCount > 0, display.page(at: 0) != nil else { throw OpenError.invalid }
-                let reader = Reader(access: access, document: display)
+                let reader = Reader(access: access, document: display, unlockedSource: unlockedSource)
                 if !readOnly && !display.isEncrypted {
                     reader.editor = try Editor(
                         url: url, view: reader.view, store: store, prepared: prepared, draft: saved?.0,
@@ -238,7 +243,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.compare(in: window)
         }
         workspace.separate = { [weak self, weak workspace] in
-            guard let self, let workspace, let second = workspace.secondary else { return }
+            guard let self, let workspace, !workspace.active.hasModalSheet,
+                let second = workspace.secondary else { return }
             workspace.detach()
             let other = self.makeWindow(title: second.url.lastPathComponent)
             if second.editor?.detached != true { other.representedURL = second.url }
@@ -254,7 +260,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func compare(in window: NSWindow) {
-        guard let workspace = windows[window], workspace.secondary == nil, window.attachedSheet == nil,
+        guard let workspace = windows[window], workspace.secondary == nil, !workspace.active.hasModalSheet,
             workspace.primary.editor?.exporting != true
         else { return }
         let picker = NSOpenPanel()
@@ -271,10 +277,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func attach(_ url: URL, to window: NSWindow) {
-        guard let workspace = windows[window], workspace.secondary == nil, window.attachedSheet == nil,
+        guard let workspace = windows[window], workspace.secondary == nil, !workspace.active.hasModalSheet,
             workspace.primary.editor?.exporting != true,
             let (other, container, reader) = workspaceFor(url), other !== window,
-            container.secondary == nil, reader.editor?.exporting != true, other.attachedSheet == nil,
+            container.secondary == nil, reader.editor?.exporting != true, !reader.hasModalSheet,
             reader.editor?.detached != true, workspace.primary.editor?.detached != true
         else {
             NSSound.beep()
@@ -332,13 +338,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard sender.attachedSheet == nil else {
+        guard sender.attachedSheet == nil, windows[sender]?.active.hasModalSheet != true else {
             NSSound.beep()
             return false
         }
         guard let workspace = windows[sender] else { return true }
         for reader in workspace.available {
-            if let editor = reader.editor, !canClose(editor, in: sender) {
+            if let editor = reader.editor, !canClose(editor, reader: reader, in: sender) {
                 workspace.activate(reader)
                 return false
             }
@@ -346,7 +352,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
-    private func canClose(_ editor: Editor, in sender: NSWindow) -> Bool {
+    private func canClose(_ editor: Editor, reader: Reader, in sender: NSWindow) -> Bool {
         if editor.exporting {
             NSSound.beep()
             return false
@@ -356,19 +362,22 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if editor.flush() { return true }
         let alert = NSAlert()
         alert.messageText = "The working copy couldn’t be saved"
-        alert.informativeText =
-            editor.hasRedactions
-            ? "Keep this window open to retry saving the pending regions. Ordinary export is disabled."
-            : "Keep this window open to retry or export a separate PDF."
+        if editor.hasRedactions {
+            alert.informativeText = "Keep this window open to retry saving the pending regions. Ordinary export is disabled."
+        } else if editor.overflow {
+            alert.informativeText = "Retry saving the working copy or shorten the overflowing text before using Save As."
+        } else {
+            alert.informativeText = "Keep this window open to retry or save a separate PDF."
+        }
         alert.addButton(withTitle: "Keep Open")
         alert.addButton(withTitle: "Retry")
-        alert.addButton(withTitle: "Export Copy…").isEnabled = !editor.hasRedactions
+        alert.addButton(withTitle: "Save As…").isEnabled = reader.canSaveAs
         let discard = alert.addButton(withTitle: "Close Without Saving")
         discard.hasDestructiveAction = true
         switch alert.runModal() {
         case .alertSecondButtonReturn: return editor.flush()
         case NSApplication.ModalResponse(rawValue: 1003): return true
-        case .alertThirdButtonReturn: editor.export(.editable)
+        case .alertThirdButtonReturn: reader.saveAs()
         default: break
         }
         return false

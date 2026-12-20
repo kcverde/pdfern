@@ -14,7 +14,10 @@ enum Form {
         else { throw CopyError.protected }
         var form: CGPDFDictionaryRef?
         var object: CGPDFObjectRef?
+        if CGPDFDictionaryGetObject(catalog, "Perms", &object) { throw CopyError.protected }
         if CGPDFDictionaryGetDictionary(catalog, "AcroForm", &form), let form {
+            var visited = Set<CGPDFDictionaryRef>()
+            try checkFields(form, key: "Fields", depth: 0, visited: &visited)
             var flags: CGPDFInteger = 0
             if CGPDFDictionaryGetObject(form, "XFA", &object)
                 || (CGPDFDictionaryGetInteger(form, "SigFlags", &flags) && flags != 0)
@@ -31,6 +34,25 @@ enum Form {
                     throw CopyError.protected
                 }
             }
+        }
+    }
+
+    // A certificate field may be invisible or have no page widget.
+    private static func checkFields(
+        _ node: CGPDFDictionaryRef, key: String, depth: Int, visited: inout Set<CGPDFDictionaryRef>
+    ) throws {
+        var children: CGPDFArrayRef?
+        guard CGPDFDictionaryGetArray(node, key, &children), let children else { return }
+        guard depth < 32 else { throw CopyError.protected }
+        for index in 0..<CGPDFArrayGetCount(children) {
+            var field: CGPDFDictionaryRef?
+            guard CGPDFArrayGetDictionary(children, index, &field), let field else { throw CopyError.protected }
+            guard visited.insert(field).inserted else { continue }
+            var type: UnsafePointer<CChar>?
+            if CGPDFDictionaryGetName(field, "FT", &type), let type, String(cString: type) == "Sig" {
+                throw CopyError.protected
+            }
+            try checkFields(field, key: "Kids", depth: depth + 1, visited: &visited)
         }
     }
 

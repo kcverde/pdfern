@@ -508,35 +508,6 @@ final class Editor {
         showGuides(index)
     }
 
-    func exportSearchable() {
-        guard !hasRedactions, let scans, scans.ready, let digest = scans.digest, !exporting else { return }
-        view.window?.makeFirstResponder(nil)
-        finish()
-        guard let suffix = exportSuffix() else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue =
-            url.deletingPathExtension().lastPathComponent + suffix + " - Searchable.pdf"
-        panel.message = "This copy flattens annotations and form fields. Recognized text may contain mistakes."
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        let original = url
-        let frozen = source
-        let snapshot = draft
-        let pages = scans.pages
-        exporting = true
-        Task {
-            defer { exporting = false }
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    let bytes = try frozen ?? Data(contentsOf: original)
-                    let job = SearchablePDF(source: bytes, digest: digest, pages: pages, draft: snapshot)
-                    try PDFDestinationWriter.write(to: destination, original: original, render: job.render)
-                }.value
-                NSWorkspace.shared.activateFileViewerSelecting([destination])
-            } catch { message = error.localizedDescription }
-        }
-    }
-
     func toggle() {
         if deferUntilPrepared({ $0.toggle() }) { return }
         guard !hasRedactions else { return }
@@ -999,6 +970,14 @@ final class Editor {
         }
     }
 
+    func saveWorkingCopy() {
+        guard hasDraft, !exporting, view.window?.makeFirstResponder(nil) != false else { return }
+        finish()
+        if !flush() {
+            message = "Couldn’t save the working copy. Keep this window open and try Save again."
+        }
+    }
+
     @discardableResult func flush() -> Bool {
         timer?.cancel()
         timer = nil
@@ -1045,31 +1024,22 @@ final class Editor {
         prepared = nil
     }
 
-    func export(_ kind: ExportKind) {
-        guard !hasRedactions else { return }
-        view.window?.makeFirstResponder(nil)
+    func prepareSave(_ present: @escaping @MainActor (SaveSource) -> Void) {
+        guard !hasRedactions, !exporting, !overflow else { return }
+        if deferUntilPrepared({ $0.prepareSave(present) }) { return }
+        guard view.window?.makeFirstResponder(nil) != false else { return }
         finish()
-        guard let draft, let source, !exporting else { return }
-        guard let suffix = exportSuffix() else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue =
-            url.deletingPathExtension().lastPathComponent + suffix
-            + (kind == .flat ? " - Flat.pdf" : " - Editable.pdf")
-        panel.message = "Choose a new file. PDFern never replaces an existing PDF."
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        let job = ExportJob(source: source, draft: draft, kind: kind)
-        exporting = true
-        let original = url
-        Task {
-            defer { exporting = false }
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    try job.write(to: destination, original: original)
-                }.value
-                NSWorkspace.shared.activateFileViewerSelecting([destination])
-            } catch { message = error.localizedDescription }
+        guard !overflow, let prepared, let stamp, let suffix = exportSuffix() else { return }
+        var snapshot = SaveSource(url: url, stamp: stamp, count: prepared.count)
+        snapshot.data = prepared.data
+        snapshot.draft = draft
+        snapshot.rotated = prepared.rotated
+        snapshot.suffix = suffix
+        if let scans, scans.ready, scans.digest == prepared.digest {
+            snapshot.recognition = SearchablePDF(
+                source: prepared.data, digest: prepared.digest, pages: scans.pages, draft: snapshot.appliedDraft)
         }
+        present(snapshot)
     }
 }
 
@@ -1473,13 +1443,13 @@ extension Editor {
         let pending = review?.pending.count ?? 0
         guard pending > 0 || requiredBlanks > 0 || draft?.signatureRemoved == true else { return "" }
         let alert = NSAlert()
-        alert.messageText = "Export an unfinished draft?"
+        alert.messageText = "Save an unfinished draft?"
         alert.informativeText =
             "\(pending) answers are unresolved. \(requiredBlanks) required fields are blank. Suggestions are excluded."
             + (draft?.signatureRemoved == true
                 ? " The signature needs new approval and won’t be included." : "")
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Export Draft")
+        alert.addButton(withTitle: "Continue with Draft")
         return alert.runModal() == .alertSecondButtonReturn ? " - DRAFT" : nil
     }
 

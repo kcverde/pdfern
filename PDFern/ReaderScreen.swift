@@ -50,11 +50,13 @@ struct ReaderScreen: View {
                     AskPanel(reader: reader).id(ObjectIdentifier(reader)).frame(width: 320)
                 } else if let editor = reader.editor, editor.inspector != nil {
                     Divider()
-                    AssistantPanel(editor: editor, editFields: reader.adjustFields).id(ObjectIdentifier(editor))
+                    AssistantPanel(editor: editor, saveAs: { reader.saveAs() }, editFields: reader.adjustFields)
+                        .id(ObjectIdentifier(editor))
                         .frame(width: 310)
                 }
             }
         }
+        .sheet(item: $reader.saveSession) { session in SavePanel(session: session) }
         .sheet(item: $reader.book) { session in BookPanel(session: session) }
         .onChange(of: ObjectIdentifier(reader)) {
             number = String(reader.pageNumber)
@@ -184,14 +186,14 @@ struct ReaderScreen: View {
                 Label("Tools", systemImage: "wrench.and.screwdriver")
             }.fixedSize()
             if let editor = reader.editor {
-                EditTools(editor: editor) {
-                    editor.inspector = nil
-                    if reader.panel != .scan { reader.toggleScan() }
-                }
+                EditTools(editor: editor)
             } else {
                 Label("Read Only", systemImage: "lock").font(.callout).help(
-                    "Editing is unavailable for this document.")
+                    reader.canSaveAs ? "Use Save As to save a separate PDF." :
+                    "Editing and saving copies are unavailable for this document or its permissions.")
             }
+            Button("Save As…", systemImage: "square.and.arrow.down") { reader.saveAs() }
+                .fixedSize().disabled(!reader.canSaveAs).help("Save a separate PDF (⇧⌘S)")
         }.padding(.horizontal, 14).frame(height: 46)
     }
 }

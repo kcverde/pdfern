@@ -6,6 +6,9 @@ import AppKit
 
 extension Application: NSMenuItemValidation {
     enum Command: String, CaseIterable {
+        case save = "Save"
+        case saveAs = "Save As…"
+        case export = "Export…"
         case fill = "Fill Form"
         case review = "Review Answers"
         case sign = "Sign…"
@@ -37,7 +40,8 @@ extension Application: NSMenuItemValidation {
             switch self {
             case .fill: "f"
             case .review: "r"
-            case .sign: "s"
+            case .save, .saveAs, .sign: "s"
+            case .export: "e"
             case .autofill: "7"
             case .markup: "3"
             case .organize: "4"
@@ -81,10 +85,10 @@ extension Application: NSMenuItemValidation {
                 let item = menu.addItem(
                     withTitle: command.rawValue, action: #selector(runCommand(_:)), keyEquivalent: command.key)
                 item.target = self
-                if command == .next || command == .previous {
+                if [.next, .previous, .sign].contains(command) {
                     item.keyEquivalentModifierMask = [.command, .option]
                 }
-                if [.previousHit, .fill, .review, .sign].contains(command) {
+                if [.previousHit, .fill, .review, .saveAs, .export].contains(command) {
                     item.keyEquivalentModifierMask = [.command, .shift]
                 }
             }
@@ -106,8 +110,7 @@ extension Application: NSMenuItemValidation {
         add(file, "Show Recents", "r", #selector(showRecents), target: self)
         file.addItem(.separator())
         add(file, "Close Window", "w", #selector(NSWindow.performClose(_:)))
-        add(file, "Export Editable PDF…", "e", #selector(exportPDF), target: self)
-        file.items.last?.keyEquivalentModifierMask = [.command, .shift]
+        commands(file, [.save, .saveAs, .export])
         let edit = menu("Edit")
         add(edit, "Undo", "z", #selector(undo(_:)))
         add(edit, "Redo", "z", #selector(redo(_:)))
@@ -162,15 +165,15 @@ extension Application: NSMenuItemValidation {
                 return updates.updater.automaticallyChecksForUpdates
             }
         #endif
+        if active?.hasModalSheet == true { return false }
         if item.action == #selector(undo(_:)) { return active?.editor?.canUndo == true }
         if item.action == #selector(redo(_:)) { return active?.editor?.canRedo == true }
-        if item.action == #selector(exportPDF) {
-            guard let editor = active?.editor else { return false }
-            return !editor.hasRedactions && editor.hasDraft && !editor.exporting && !editor.overflow
-        }
         guard item.action == #selector(runCommand(_:)) else { return true }
         guard let reader = active, let command = Command(rawValue: item.title) else { return false }
         switch command {
+        case .save:
+            return reader.editor?.hasDraft == true && reader.editor?.exporting == false
+        case .saveAs, .export: return reader.canSaveAs
         case .redact:
             return reader.editor != nil && reader.document.allowsCopying && reader.document.allowsPrinting
         case .review: return reader.editor?.review != nil && reader.editor?.hasRedactions == false
@@ -190,14 +193,23 @@ extension Application: NSMenuItemValidation {
         }
     }
 
-    @objc private func exportPDF() { active?.editor?.export(.editable) }
-
-    @objc func undo(_ sender: Any?) { active?.editor?.undo() }
-    @objc func redo(_ sender: Any?) { active?.editor?.undo(redo: true) }
+    @objc func undo(_ sender: Any?) {
+        guard let active, !active.hasModalSheet else { return }
+        active.editor?.undo()
+    }
+    @objc func redo(_ sender: Any?) {
+        guard let active, !active.hasModalSheet else { return }
+        active.editor?.undo(redo: true)
+    }
 
     @objc private func runCommand(_ item: NSMenuItem) {
-        guard let reader = active, let command = Command(rawValue: item.title) else { return }
+        guard let reader = active, !reader.hasModalSheet, let command = Command(rawValue: item.title) else {
+            return
+        }
         switch command {
+        case .save: reader.editor?.saveWorkingCopy()
+        case .saveAs: reader.saveAs()
+        case .export: reader.saveAs(.png)
         case .fill:
             reader.editor?.inspector = nil
             if reader.editor?.showing == false { reader.editor?.toggle() }

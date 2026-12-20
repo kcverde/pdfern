@@ -189,8 +189,16 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(document.isLocked)
         XCTAssertFalse(document.unlock(withPassword: "wrong"))
         XCTAssertTrue(document.unlock(withPassword: "synthetic"))
-        let reader = Reader(access: FileAccess(url), document: document)
+        let reader = Reader(access: FileAccess(url), document: document, unlockedSource: try SourceStamp(url))
         XCTAssertNotNil(reader.view.currentPage)
+        reader.saveAs()
+        let session = try XCTUnwrap(reader.saveSession)
+        var settings = SaveSettings(session)
+        settings.current = "synthetic"
+        settings.protect = false
+        let plain = try XCTUnwrap(PDFDocument(data: session.source.render(settings)))
+        XCTAssertFalse(plain.isEncrypted)
+        XCTAssertEqual(plain.pageCount, fixture.pageCount)
         reader.close()
         XCTAssertEqual(try Data(contentsOf: url), bytes)
     }

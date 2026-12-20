@@ -104,8 +104,41 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     let document: PDFDocument
     let view = ReadingView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
     var editor: Editor?
+    let unlockedSource: SourceStamp?
+    var saveSession: SaveSession?
+    var hasModalSheet: Bool { saveSession != nil || book != nil || view.window?.attachedSheet != nil }
+
+    var canSaveAs: Bool {
+        guard saveSession == nil, book == nil else { return false }
+        if document.isEncrypted {
+            return unlockedSource != nil && SaveSession.permitsCopy(document)
+        }
+        guard let editor else { return false }
+        return !editor.hasRedactions && !editor.exporting && !editor.overflow
+    }
+
+    func saveAs(_ format: SaveFormat = .editable) {
+        guard canSaveAs, !hasModalSheet else { return }
+        if let editor {
+            editor.prepareSave { [weak self] source in
+                guard let self, self.canSaveAs, !self.hasModalSheet else { return }
+                guard source.supports(format) else {
+                    self.editor?.message = SaveError.unavailable(format).localizedDescription
+                    return
+                }
+                self.saveSession = SaveSession(source: source, format: format)
+            }
+        } else if let unlockedSource {
+            var source = SaveSource(url: url, stamp: unlockedSource, count: document.pageCount)
+            source.rotated = (0..<document.pageCount).contains { document.page(at: $0)?.rotation != 0 }
+            guard source.supports(format) else { return }
+            saveSession = SaveSession(source: source, format: format)
+        }
+    }
+
     var book: BookSession?
     func organize(beside other: Reader? = nil) {
+        guard !hasModalSheet else { return }
         editor?.cancelPreparation()
         do { book = try BookSession(reader: self, companion: other) } catch {
             editor?.message = error.localizedDescription
@@ -187,7 +220,8 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     @ObservationIgnored private var acceptingHits = false
     @ObservationIgnored private var pendingQuery: String?
 
-    init(access: FileAccess, document: PDFDocument) {
+    init(access: FileAccess, document: PDFDocument, unlockedSource: SourceStamp? = nil) {
+        self.unlockedSource = unlockedSource
         self.access = access
         self.url = access.url
         self.document = document

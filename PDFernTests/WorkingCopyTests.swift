@@ -260,6 +260,7 @@ final class WorkingCopyTests: XCTestCase {
             editor.click(page: try XCTUnwrap(reader.document.page(at: 0)), at: CGPoint(x: 550, y: 100)))
         editor.update(String(repeating: "W", count: 40))
         XCTAssertTrue(editor.overflow)
+        XCTAssertFalse(reader.canSaveAs)
         let job = ExportJob(
             source: try Data(contentsOf: url), draft: try XCTUnwrap(editor.draft), kind: .editable)
         XCTAssertThrowsError(try job.render())
@@ -330,5 +331,272 @@ final class WorkingCopyTests: XCTestCase {
         let saved = try XCTUnwrap(editor.store.restore())
         XCTAssertEqual(saved.0.scale, reader.view.scaleFactor)
         XCTAssertEqual(saved.0.answers.fields["fullName"], "Test Name")
+    }
+}
+
+extension WorkingCopyTests {
+    func testSaveAsAfterPasswordUnlock() throws {
+        let url = try sample()
+        let input = try Data(contentsOf: url)
+        let (original, _) = try PageBook.prepare(input, count: 1, quality: .original, password: "Source-123")
+        try original.write(to: url)
+        let pdf = try Application.load(url)
+        let reader = Reader(access: FileAccess(url), document: pdf, unlockedSource: try SourceStamp(url))
+        defer { reader.close() }
+        XCTAssertFalse(reader.canSaveAs)
+        XCTAssertTrue(pdf.unlock(withPassword: "Source-123"))
+        reader.startScanning(frozen: nil)
+        XCTAssertNil(reader.editor)
+        XCTAssertNil(reader.scans)
+        reader.saveAs()
+        let session = try XCTUnwrap(reader.saveSession)
+        var settings = SaveSettings(session)
+        XCTAssertTrue(settings.protect)
+        XCTAssertThrowsError(try settings.outputPassword())
+        settings.protect = false
+        let target = root.appendingPathComponent("plain.pdf")
+        settings.current = "Wrong"
+        XCTAssertThrowsError(try session.source.write(settings, to: target))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        settings.current = "Source-123"
+        XCTAssertThrowsError(try session.source.write(settings, to: url))
+        XCTAssertEqual(try session.source.write(settings, to: target), target)
+        XCTAssertThrowsError(try session.source.write(settings, to: target))
+        let copy = try Application.load(target)
+        XCTAssertFalse(copy.isEncrypted)
+        XCTAssertFalse(copy.isLocked)
+        XCTAssertEqual(Form.widgets(copy).count, 8)
+        XCTAssertEqual(copy.page(at: 0)?.string, pdf.page(at: 0)?.string)
+        settings.protect = true
+        settings.password = "Replacement-456"
+        XCTAssertThrowsError(try session.source.render(settings))
+        settings.confirmation = settings.password
+        let protected = try XCTUnwrap(PDFDocument(data: session.source.render(settings)))
+        XCTAssertTrue(protected.isLocked)
+        XCTAssertFalse(protected.unlock(withPassword: settings.current))
+        XCTAssertTrue(protected.unlock(withPassword: settings.password))
+        XCTAssertTrue(try Application.load(url).isLocked)
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        XCTAssertNil(try store(url).restore())
+        settings.format = .png
+        let folder = try session.source.write(settings, to: root)
+        XCTAssertNotNil(NSImage(contentsOf: folder.appendingPathComponent("Page-1.png")))
+        try input.write(to: url, options: .atomic)
+        XCTAssertThrowsError(try session.source.render(settings))
+    }
+
+    func testRestrictedOrImplicitUnlockDoesNotAllowSaveAs() throws {
+        let url = try sample()
+        let pdf = try Application.load(url)
+        let data = try XCTUnwrap(pdf.dataRepresentation(options: [
+            PDFDocumentWriteOption.ownerPasswordOption: "Owner-123",
+            PDFDocumentWriteOption.userPasswordOption: "Reader-123",
+            PDFDocumentWriteOption.accessPermissionsOption: 1,
+        ]))
+        try data.write(to: url)
+        let locked = try Application.load(url)
+        XCTAssertTrue(locked.unlock(withPassword: "Reader-123"))
+        let stamp = try SourceStamp(url)
+        let reader = Reader(access: FileAccess(url), document: locked, unlockedSource: stamp)
+        defer { reader.close() }
+        XCTAssertFalse(reader.canSaveAs)
+        let source = SaveSource(url: url, stamp: stamp, count: 1)
+        var settings = SaveSettings(SaveSession(source: source, format: .editable))
+        settings.protect = false
+        settings.current = "Reader-123"
+        XCTAssertThrowsError(try source.render(settings))
+        let owner = try Application.load(url)
+        XCTAssertTrue(owner.unlock(withPassword: "Owner-123"))
+        XCTAssertEqual(owner.permissionsStatus, .owner)
+        XCTAssertTrue(SaveSession.permitsCopy(owner))
+        settings.current = "Owner-123"
+        let plain = try XCTUnwrap(PDFDocument(data: source.render(settings)))
+        XCTAssertFalse(plain.isEncrypted)
+        let automatic = try XCTUnwrap(pdf.dataRepresentation(options: [
+            PDFDocumentWriteOption.ownerPasswordOption: "Owner-123",
+            PDFDocumentWriteOption.userPasswordOption: "",
+        ]))
+        let implicit = try XCTUnwrap(PDFDocument(data: automatic))
+        XCTAssertTrue(implicit.isEncrypted)
+        XCTAssertFalse(implicit.isLocked)
+        let autoReader = Reader(access: FileAccess(url), document: implicit)
+        defer { autoReader.close() }
+        XCTAssertFalse(autoReader.canSaveAs)
+    }
+
+    func testSaveAsWithoutEditsThenSaveFieldAndExport() async throws {
+        let url = try sample()
+        let original = try Data(contentsOf: url)
+        let store = store(url)
+        let reader = try open(url, store: store)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        reader.saveAs()
+        try await waitForPreparation(editor)
+        let initial = try XCTUnwrap(reader.saveSession)
+        var settings = SaveSettings(initial)
+        XCTAssertFalse(settings.protect)
+        XCTAssertEqual(try initial.source.render(settings), original)
+        settings.format = .flat
+        let flat = try XCTUnwrap(PDFDocument(data: initial.source.render(settings)))
+        XCTAssertTrue(flat.page(at: 0)?.annotations.isEmpty == true)
+        XCTAssertNil(try store.restore())
+        reader.saveSession = nil
+        editor.toggle()
+        editor.update("Saved locally")
+        editor.saveWorkingCopy()
+        XCTAssertNil(editor.target)
+        XCTAssertFalse(editor.dirty)
+        XCTAssertEqual(try store.restore()?.0.answers.fields["fullName"], "Saved locally")
+        reader.saveAs()
+        let session = try XCTUnwrap(reader.saveSession)
+        settings = SaveSettings(session)
+        settings.quality = .balanced
+        settings.protect = true
+        settings.password = "New-secret"
+        settings.confirmation = settings.password
+        let output = try XCTUnwrap(PDFDocument(data: session.source.render(settings)))
+        XCTAssertTrue(output.unlock(withPassword: settings.password))
+        XCTAssertEqual(Form.widgets(output).first { $0.fieldName == "fullName" }?.widgetStringValue, "Saved locally")
+        settings.format = .jpeg
+        settings.range = "2"
+        XCTAssertThrowsError(try session.source.write(settings, to: root))
+        settings.range = "1"
+        let folder = try session.source.write(settings, to: root)
+        XCTAssertNotNil(NSImage(contentsOf: folder.appendingPathComponent("Page-1.jpg")))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+    }
+
+    func testProtectedSaveSheetAndShortcuts() async throws {
+        let menu = try XCTUnwrap(NSApp.mainMenu)
+        let file = try XCTUnwrap(menu.items.compactMap(\.submenu).first { $0.title == "File" })
+        let tools = try XCTUnwrap(menu.items.compactMap(\.submenu).first { $0.title == "Tools" })
+        XCTAssertEqual(file.item(withTitle: "Save")?.keyEquivalentModifierMask, [.command])
+        let saveAs = try XCTUnwrap(file.item(withTitle: "Save As…"))
+        XCTAssertEqual(saveAs.keyEquivalent, "s")
+        XCTAssertEqual(saveAs.keyEquivalentModifierMask, [.command, .shift])
+        XCTAssertEqual(file.item(withTitle: "Export…")?.keyEquivalent, "e")
+        XCTAssertEqual(tools.item(withTitle: "Sign…")?.keyEquivalentModifierMask, [.option, .command])
+
+        let url = try sample()
+        let (bytes, _) = try PageBook.prepare(
+            Data(contentsOf: url), count: 1, quality: .original, password: "Source-123")
+        try bytes.write(to: url)
+        let document = try Application.load(url)
+        XCTAssertTrue(document.unlock(withPassword: "Source-123"))
+        let reader = Reader(access: FileAccess(url), document: document, unlockedSource: try SourceStamp(url))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 680), styleMask: [.titled, .closable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        reader.saveAs()
+        try await Task.sleep(for: .milliseconds(450))
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        let view = try XCTUnwrap(sheet.contentView)
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let capture = NSImage(size: view.bounds.size)
+        capture.lockFocus()
+        NSColor.windowBackgroundColor.setFill()
+        view.bounds.fill()
+        bitmap.draw(
+            in: view.bounds, from: .zero, operation: .sourceOver, fraction: 1,
+            respectFlipped: false, hints: nil)
+        capture.unlockFocus()
+        let attachment = XCTAttachment(image: capture)
+        attachment.lifetime = .keepAlways
+        attachment.name = "Save As"
+        add(attachment)
+        reader.saveSession = nil
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertTrue(reader.canSaveAs)
+    }
+}
+
+extension WorkingCopyTests {
+    func testSplitWindowKeepsActivePaneDuringSaveAndOrganize() async throws {
+        let url = try sample()
+        let otherURL = try sample("Scan")
+        let first = try open(url, store: store(url))
+        let second = try open(otherURL, store: store(otherURL))
+        defer {
+            first.close()
+            second.close()
+        }
+        let workspace = ReadingWindow(first)
+        workspace.attach(second)
+        second.saveAs()
+        try await waitForPreparation(try XCTUnwrap(second.editor))
+        XCTAssertNotNil(second.saveSession)
+        XCTAssertTrue(second.hasModalSheet)
+        workspace.activate(first)
+        XCTAssertTrue(workspace.active === second)
+        second.saveSession = nil
+        workspace.activate(first)
+        XCTAssertTrue(workspace.active === first)
+        first.organize()
+        let book = try XCTUnwrap(first.book)
+        XCTAssertTrue(first.hasModalSheet)
+        first.organize()
+        XCTAssertEqual(first.book?.id, book.id)
+        workspace.activate(second)
+        XCTAssertTrue(workspace.active === first)
+        first.book = nil
+        workspace.activate(second)
+        XCTAssertTrue(workspace.active === second)
+    }
+
+    func testImageFolderWithFinderSlashInFilename() throws {
+        let url = root.appendingPathComponent("North:South.pdf")
+        let fixture = try sample()
+        try FileManager.default.copyItem(at: fixture, to: url)
+        let source = SaveSource(url: url, stamp: try SourceStamp(url), count: 1, data: try Data(contentsOf: url))
+        let settings = SaveSettings(SaveSession(source: source, format: .png))
+        let folder = try source.write(settings, to: root)
+        XCTAssertEqual(folder.deletingLastPathComponent().standardizedFileURL.path, root.standardizedFileURL.path)
+        XCTAssertNotNil(NSImage(contentsOf: folder.appendingPathComponent("Page-1.png")))
+    }
+
+    func testUnavailableSearchableSaveAndClearedRotatedRedactions() async throws {
+        let url = try sample("Scan")
+        let pdf = try Application.load(url)
+        pdf.page(at: 0)?.rotation = 90
+        let rotated = try XCTUnwrap(pdf.dataRepresentation())
+        try rotated.write(to: url, options: .atomic)
+        let reader = try open(url, store: store(url))
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        reader.saveAs(.searchable)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while editor.preparing && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(editor.preparing)
+        XCTAssertNil(reader.saveSession)
+        XCTAssertTrue(editor.message?.contains("recognition") == true)
+        editor.message = nil
+        editor.openInspector(.redact)
+        XCTAssertTrue(editor.replaceRegions([
+            RedactionRegion(page: 0, bounds: CGRect(x: 100, y: 100, width: 80, height: 24))
+        ]))
+        editor.saveWorkingCopy()
+        XCTAssertTrue(editor.replaceRegions([]))
+        XCTAssertTrue(editor.hasDraft)
+        XCTAssertFalse(editor.hasRedactions)
+        reader.saveAs()
+        let session = try XCTUnwrap(reader.saveSession)
+        var settings = SaveSettings(session)
+        XCTAssertEqual(try session.source.render(settings), rotated)
+        settings.format = .flat
+        XCTAssertThrowsError(try session.source.render(settings))
+        settings.format = .png
+        let folder = try session.source.write(settings, to: root)
+        XCTAssertNotNil(NSImage(contentsOf: folder.appendingPathComponent("Page-1.png")))
     }
 }

@@ -155,14 +155,13 @@ struct PageBook {
         return indices
     }
 
+    static func validPassword(_ value: String) -> Bool {
+        (8...100).contains(value.utf8.count) && value.utf8.allSatisfy { (32...126).contains($0) }
+            && !value.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     func render(indices: IndexSet, quality: Quality, password: String) throws -> Data {
         guard !indices.isEmpty, indices.allSatisfy(pages.indices.contains) else { throw BookError.selection }
-        if !password.isEmpty {
-            guard (8...100).contains(password.utf8.count),
-                password.utf8.allSatisfy({ (32...126).contains($0) }),
-                !password.trimmingCharacters(in: .whitespaces).isEmpty
-            else { throw BookError.password }
-        }
         let order = indices.map { pages[$0] }
         let original =
             order.allSatisfy { $0.source == 0 && $0.rotation == 0 && $0.inset == 0 && !$0.renamed }
@@ -177,6 +176,30 @@ struct PageBook {
             }
             base = assembled
         }
+        let (output, check) = try Self.prepare(base, count: order.count, quality: quality, password: password)
+        var originals: [Int: PDFDocument] = [:]
+        for (i, item) in order.enumerated() {
+            if originals[item.source] == nil {
+                originals[item.source] = PDFDocument(data: sources[item.source])
+            }
+            guard let source = originals[item.source]?.page(at: item.index), let page = check.page(at: i),
+                (page.rotation + 360) % 360 == (source.rotation + item.rotation + 360) % 360
+            else { throw BookError.failed }
+            let expected = source.bounds(for: .cropBox).insetBy(
+                dx: CGFloat(item.inset), dy: CGFloat(item.inset))
+            let actual = page.bounds(for: .cropBox)
+            guard abs(expected.minX - actual.minX) < 0.01, abs(expected.minY - actual.minY) < 0.01,
+                abs(expected.width - actual.width) < 0.01, abs(expected.height - actual.height) < 0.01
+            else { throw BookError.failed }
+            try Self.verifyAnnotations(source, page)
+        }
+        return output
+    }
+
+    static func prepare(_ base: Data, count: Int, quality: Quality, password: String) throws
+        -> (Data, PDFDocument)
+    {
+        guard password.isEmpty || validPassword(password) else { throw BookError.password }
         var output = base
         if quality != .original || !password.isEmpty {
             guard let result = PFPrepare(base, quality.level, password) else { throw BookError.failed }
@@ -188,35 +211,25 @@ struct PageBook {
                 throw BookError.failed
             }
         }
-        guard check.pageCount == order.count else { throw BookError.failed }
-        var originals: [Int: PDFDocument] = [:]
-        for (i, item) in order.enumerated() {
-            if originals[item.source] == nil {
-                originals[item.source] = PDFDocument(data: sources[item.source])
+        guard check.isEncrypted == !password.isEmpty, !check.isLocked, check.pageCount == count else {
+            throw BookError.failed
+        }
+        return (output, check)
+    }
+
+    static func verifyAnnotations(_ source: PDFPage, _ page: PDFPage) throws {
+        guard page.annotations.count == source.annotations.count else { throw BookError.failed }
+        for (from, to) in zip(source.annotations, page.annotations) {
+            guard from.type == to.type, !from.hasAppearanceStream || to.hasAppearanceStream else {
+                throw BookError.failed
             }
-            guard let source = originals[item.source]?.page(at: item.index), let page = check.page(at: i),
-                (page.rotation + 360) % 360 == (source.rotation + item.rotation + 360) % 360,
-                page.annotations.count == source.annotations.count
-            else { throw BookError.failed }
-            let expected = source.bounds(for: .cropBox).insetBy(
-                dx: CGFloat(item.inset), dy: CGFloat(item.inset))
-            let actual = page.bounds(for: .cropBox)
-            guard abs(expected.minX - actual.minX) < 0.01, abs(expected.minY - actual.minY) < 0.01,
-                abs(expected.width - actual.width) < 0.01, abs(expected.height - actual.height) < 0.01
-            else { throw BookError.failed }
-            for (from, to) in zip(source.annotations, page.annotations) {
-                guard from.type == to.type, !from.hasAppearanceStream || to.hasAppearanceStream else {
-                    throw BookError.failed
-                }
-                if from.type == "Widget" {
-                    guard from.widgetFieldType == to.widgetFieldType,
-                        from.widgetStringValue == to.widgetStringValue,
-                        from.widgetFieldType != .button || from.buttonWidgetState == to.buttonWidgetState
-                    else { throw BookError.failed }
-                }
+            if from.type == "Widget" {
+                guard from.widgetFieldType == to.widgetFieldType,
+                    from.widgetStringValue == to.widgetStringValue,
+                    from.widgetFieldType != .button || from.buttonWidgetState == to.buttonWidgetState
+                else { throw BookError.failed }
             }
         }
-        return output
     }
 
     static func imagePDF(_ url: URL) throws -> Data {
@@ -244,9 +257,14 @@ struct PageBook {
     }
 
     static func raster(_ pdf: Data, page: Int, dpi: Int, jpeg: Double?) throws -> Data {
-        guard let provider = CGDataProvider(data: pdf as CFData), let document = CGPDFDocument(provider),
-            let ref = document.page(at: page + 1)
-        else { throw BookError.image }
+        guard let document = PDFDocument(data: pdf) else { throw BookError.image }
+        return try raster(document, page: page, dpi: dpi, jpeg: jpeg)
+    }
+
+    static func raster(_ pdf: PDFDocument, page: Int, dpi: Int, jpeg: Double?) throws -> Data {
+        guard let ref = pdf.documentRef?.page(at: page + 1), let display = pdf.page(at: page) else {
+            throw BookError.image
+        }
         let size = ref.getBoxRect(.cropBox).size
         let box = CGRect(
             origin: .zero,
@@ -262,8 +280,6 @@ struct PageBook {
         context.scaleBy(x: scale, y: scale)
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(box)
-        guard let pageObject = PDFDocument(data: pdf) else { throw BookError.image }
-        guard let display = pageObject.page(at: page) else { throw BookError.image }
         display.draw(with: .cropBox, to: context)
         let bytes = NSMutableData()
         let type = jpeg == nil ? UTType.png : UTType.jpeg

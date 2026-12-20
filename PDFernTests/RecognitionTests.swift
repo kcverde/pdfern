@@ -241,6 +241,17 @@ final class RecognitionTests: XCTestCase {
         let pdf = try SearchablePDF(
             source: bytes, digest: Data(SHA256.hash(data: bytes)), pages: [0: page], draft: nil
         ).render()
+        var snapshot = SaveSource(url: url, stamp: try SourceStamp(url), count: 1, data: bytes)
+        snapshot.recognition = SearchablePDF(
+            source: bytes, digest: Data(SHA256.hash(data: bytes)), pages: [0: page], draft: nil)
+        var settings = SaveSettings(SaveSession(source: snapshot, format: .searchable))
+        settings.protect = true
+        settings.quality = .smaller
+        settings.password = "Synthetic-123"
+        settings.confirmation = settings.password
+        let protected = try XCTUnwrap(PDFDocument(data: snapshot.render(settings)))
+        XCTAssertTrue(protected.unlock(withPassword: settings.password))
+        XCTAssertTrue(protected.page(at: 0)?.string?.contains(line.text) == true)
         let reader = Reader(access: FileAccess(url), document: try XCTUnwrap(PDFDocument(data: pdf)))
         defer { reader.close() }
         reader.query = "direccion"

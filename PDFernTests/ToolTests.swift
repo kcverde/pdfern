@@ -146,6 +146,13 @@ final class ToolTests: XCTestCase {
                 art: try .typed("Example"), page: 0, bounds: CGRect(x: 45, y: 85, width: 144, height: 36)))
         try editor.approveMark()
         XCTAssertThrowsError(try editor.pageSource())
+        reader.editor = editor
+        reader.saveAs(.png)
+        let session = try XCTUnwrap(reader.saveSession)
+        let settings = SaveSettings(session)
+        let signed = try XCTUnwrap(PDFDocument(data: session.source.render(settings)))
+        XCTAssertTrue(signed.page(at: 0)?.annotations.contains { $0.type == "Ink" } == true)
+        reader.saveSession = nil
         editor.openInspector(.markup)
         editor.replaceMark(
             PageMark(page: 0, tool: .oval, bounds: CGRect(x: 70, y: 110, width: 140, height: 50), ink: .blue))
@@ -153,6 +160,65 @@ final class ToolTests: XCTestCase {
         editor.undo()
         XCTAssertNil(editor.draft?.signatures)
         XCTAssertTrue(editor.flush())
+    }
+
+    private func fixturePDF(_ objects: [String]) -> Data {
+        var pdf = "%PDF-1.6\n"
+        var xref = "xref\n0 \(objects.count+1)\n0000000000 65535 f \n"
+        for (index, object) in objects.enumerated() {
+            xref += String(format: "%010d 00000 n \n", pdf.utf8.count)
+            pdf += "\(index+1) 0 obj\n\(object)\nendobj\n"
+        }
+        let offset = pdf.utf8.count
+        pdf += xref + "trailer\n<< /Size \(objects.count+1) /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
+        return Data(pdf.utf8)
+    }
+
+    func testSaveVerificationAllowsOnlySubPointRounding() throws {
+        func document(width: String = "595.2756", inset: String = "12.1234", rotation: Int = 0) throws
+            -> PDFDocument
+        {
+            let bytes = fixturePDF([
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                "<< /Type /Page /Parent 2 0 R /Resources << >> /Rotate \(rotation) "
+                    + "/MediaBox [0 0 \(width) 841.8898] /CropBox [\(inset) 10 580 820] >>",
+            ])
+            return try XCTUnwrap(PDFDocument(data: bytes))
+        }
+        let url = try sample()
+        let source = SaveSource(url: url, stamp: try SourceStamp(url), count: 1)
+        let original = try document()
+        let rounded = try document(width: "595.2758", inset: "12.1236")
+        for box in [PDFDisplayBox.mediaBox, .cropBox] {
+            XCTAssertNotEqual(original.page(at: 0)?.bounds(for: box), rounded.page(at: 0)?.bounds(for: box))
+        }
+        XCTAssertNoThrow(try source.verify(original, rounded))
+        XCTAssertThrowsError(try source.verify(original, document(width: "595.2776")))
+        XCTAssertThrowsError(try source.verify(original, document(inset: "12.1254")))
+        XCTAssertThrowsError(try source.verify(original, document(rotation: 90)))
+    }
+
+    func testProtectedSaveRejectsCertificationAndInvisibleSignatureFields() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for entry in ["/Perms << /DocMDP 4 0 R >>", "/AcroForm << /Fields [4 0 R] >>"] {
+            let input = fixturePDF([
+                "<< /Type /Catalog /Pages 2 0 R \(entry) >>",
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 612 792] >>",
+                "<< /Type /Page /Parent 2 0 R /Resources << >> >>",
+                "<< /FT /Sig /T (Invisible) >>",
+            ])
+            let (protected, _) = try PageBook.prepare(input, count: 1, quality: .original, password: "Source-123")
+            try protected.write(to: url)
+            let source = SaveSource(url: url, stamp: try SourceStamp(url), count: 1)
+            var settings = SaveSettings(SaveSession(source: source, format: .editable))
+            settings.current = "Source-123"
+            settings.protect = false
+            XCTAssertThrowsError(try source.render(settings)) { error in
+                guard case CopyError.protected = error else { return XCTFail("Unexpected error: \(error)") }
+            }
+        }
     }
 
     func testReorderedLinkedWidgetsAndFractionalCrop() throws {
@@ -166,16 +232,8 @@ final class ToolTests: XCTestCase {
             "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /P 3 0 R /F 4 /Rect [20 50 200 75] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /P 4 0 R /F 4 /Rect [20 70 200 95] >>",
         ]
-        var pdf = "%PDF-1.6\n"
-        var xref = "xref\n0 8\n0000000000 65535 f \n"
-        for (index, object) in objects.enumerated() {
-            xref += String(format: "%010d 00000 n \n", pdf.utf8.count)
-            pdf += "\(index+1) 0 obj\n\(object)\nendobj\n"
-        }
-        let offset = pdf.utf8.count
-        pdf += xref + "trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
         var book = PageBook()
-        try book.append(Data(pdf.utf8), name: "Shared")
+        try book.append(fixturePDF(objects), name: "Shared")
         try book.change { pages in
             pages.swapAt(0, 1)
             pages[0].inset = 2

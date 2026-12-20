@@ -23,6 +23,7 @@ static void readPDF(QPDF &pdf, NSData *bytes) {
 static NSData *writePDF(QPDF &pdf, NSString *password) {
     QPDFWriter writer(pdf);
     writer.setOutputMemory();
+    writer.setPreserveEncryption(false);
     writer.setObjectStreamMode(qpdf_o_generate);
     writer.setRecompressFlate(true);
     if (password.length) {
@@ -35,6 +36,26 @@ static NSData *writePDF(QPDF &pdf, NSString *password) {
         return nil;
     auto buffer = writer.getBufferSharedPointer();
     return [NSData dataWithBytes:buffer->getBuffer() length:buffer->getSize()];
+}
+
+// The ordinary preparation and assembly paths still reject all encrypted inputs.
+// qpdf authenticates the password but leaves enforcement of permissions to the app.
+NSData *PFUnlockedCopy(NSData *input, NSString *password) {
+    try {
+        QPDF pdf;
+        pdf.setSuppressWarnings(true);
+        pdf.setAttemptRecovery(false);
+        pdf.processMemoryFile("PDF", static_cast<char const *>(input.bytes), input.length, password.UTF8String);
+        if (!password.length || !pdf.isEncrypted() || pdf.anyWarnings())
+            return nil;
+        if (!pdf.ownerPasswordMatched() &&
+            !(pdf.userPasswordMatched() && pdf.allowExtractAll() && pdf.allowPrintHighRes() &&
+              pdf.allowModifyAll() && pdf.allowAccessibility()))
+            return nil;
+        return writePDF(pdf, @"");
+    } catch (...) {
+        return nil;
+    }
 }
 
 // Only convert plain image streams. Leave masks, ICC profiles, decode arrays and vector content alone.

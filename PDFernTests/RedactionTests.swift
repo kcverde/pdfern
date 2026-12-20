@@ -80,6 +80,11 @@ final class RedactionTests: XCTestCase {
         }
         XCTAssertTrue(hasGuide())
         XCTAssertTrue(reader.view.blockOutput?() == true)
+        XCTAssertFalse(reader.canSaveAs)
+        reader.saveAs(.png)
+        XCTAssertNil(reader.saveSession)
+        editor.saveWorkingCopy()
+        XCTAssertTrue(try store.restore()?.0.answers.hasRedactions == true)
         reader.ask()
         XCTAssertNil(reader.panel)
         XCTAssertThrowsError(try editor.pageSource())
@@ -207,7 +212,7 @@ extension RedactionTests {
             contentRect: NSRect(x: 0, y: 0, width: 330, height: 750), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: AssistantPanel(editor: editor))
+        let host = NSHostingView(rootView: AssistantPanel(editor: editor, saveAs: { reader.saveAs() }))
         window.contentView = host
         defer {
             window.close()

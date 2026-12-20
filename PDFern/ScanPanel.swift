@@ -98,7 +98,7 @@ struct ScanPanel: View {
                 Spacer()
             }
             if !fields, let editor = reader.editor {
-                Button("Export Searchable PDF…", action: editor.exportSearchable)
+                Button("Save Searchable PDF…") { reader.saveAs(.searchable) }
                     .disabled(editor.hasRedactions || !scans.ready || editor.exporting || editor.overflow)
             }
         }.padding(12)

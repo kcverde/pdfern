@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct AssistantPanel: View {
     @Bindable var editor: Editor
+    let saveAs: () -> Void
     var editFields: (() -> Void)? = nil
 
     var body: some View {
@@ -19,7 +20,7 @@ struct AssistantPanel: View {
             case .redact: RedactionPanel(editor: editor)
             case .markup: MarkupPanel(editor: editor)
             case .setup: ProfileChooser(editor: editor, editFields: editFields)
-            case .review: ReviewPanel(editor: editor)
+            case .review: ReviewPanel(saveAs: saveAs, editor: editor)
             case .learn: ProfileUpdates(editor: editor)
             case .sign: SigningPanel(editor: editor)
             case nil: EmptyView()
@@ -322,6 +323,7 @@ extension ColorScheme {
 }
 
 private struct ReviewPanel: View {
+    let saveAs: () -> Void
     @Bindable var editor: Editor
     @Environment(\.colorScheme) private var scheme
     @State private var showResolved = false
@@ -441,10 +443,8 @@ private struct ReviewPanel: View {
                     }
                     HStack {
                         Button("Sign…") { editor.openInspector(.sign) }
-                        Menu("Export…") {
-                            Button("Editable PDF…") { editor.export(.editable) }
-                            Button("Flattened PDF…") { editor.export(.flat) }
-                        }.disabled(editor.hasRedactions || editor.exporting || editor.overflow)
+                        Button("Save As…", action: saveAs)
+                            .disabled(editor.hasRedactions || editor.exporting || editor.overflow)
                     }
                 }
             }.padding(14)
