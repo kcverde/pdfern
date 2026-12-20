@@ -479,8 +479,17 @@ private struct AnswerRow: View {
     }
 
     private var value: String { item.formatted(input.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    private var matchingSource: Evidence? {
+        guard editor.reviewIsCurrent else { return nil }
+        return item.candidates.first { candidate in
+            candidate.value == input && (editingSource.map { $0 == candidate.id } ?? (input == item.previewValue))
+        }
+    }
+
     private var canConfirm: Bool {
-        if item.confirmed && input == answer && editingSource == nil { return false }
+        if item.confirmed && (input == answer || value == answer) {
+            guard let source = matchingSource, source.id != item.chosen else { return false }
+        }
         return !value.isEmpty && editor.fits(value, item)
     }
 
@@ -576,9 +585,7 @@ private struct AnswerRow: View {
         }
     }
     private func confirmInput() {
-        if editor.reviewIsCurrent, let fact = item.candidates.first(where: { candidate in
-            candidate.value == input && (editingSource.map { $0 == candidate.id } ?? (input == item.previewValue))
-        }) {
+        if let fact = matchingSource {
             resolve(.source(fact.id))
         } else {
             resolve(.manual(input))

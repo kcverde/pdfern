@@ -81,6 +81,7 @@ final class ProfileTests: XCTestCase {
         try editor.acceptReady()
         let version = editor.editVersion
         try editor.resolve("fullName", .manual("Maya Chen"))
+        try editor.resolve("fullName", .manual(" Maya Chen "))
         XCTAssertEqual(editor.editVersion, version)
 
         try editor.propose(profile: taylor, referenceIDs: [])
