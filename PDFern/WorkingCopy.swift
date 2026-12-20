@@ -106,7 +106,7 @@ struct SourceStamp: Codable, Equatable {
 
 struct Draft: Codable {
     let id: UUID
-    let stamp: SourceStamp
+    private(set) var stamp: SourceStamp
     let digest: Data
     var answers = Answers() {
         didSet {
@@ -134,10 +134,16 @@ struct Draft: Codable {
         self.digest = digest
     }
 
-    func matches(_ url: URL) throws -> Bool {
+    mutating func refreshStampIfMatching(_ url: URL) throws -> Bool {
         let current = try SourceStamp(url)
-        guard stamp.file == current.file, stamp.volume == current.volume else { return false }
-        return try Data(SHA256.hash(data: Data(contentsOf: url, options: .mappedIfSafe))) == digest
+        guard stamp.file == current.file, stamp.volume == current.volume, stamp.size == current.size else {
+            return false
+        }
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard Data(SHA256.hash(data: data)) == digest, try SourceStamp(url) == current else { return false }
+        // Keep the stamp verified here for edits after discard, even if only the date changed.
+        stamp = current
+        return true
     }
 }
 
@@ -226,6 +232,14 @@ final class DraftStore: @unchecked Sendable {
             throw CopyError.draftConflict
         }
         return bytes
+    }
+
+    func restoreForOpening(_ url: URL) async throws -> (saved: (Draft, Data)?, changed: Bool) {
+        try await Task.detached(priority: .userInitiated) {
+            guard var saved = try self.restore() else { return (nil, false) }
+            let matches = try? saved.0.refreshStampIfMatching(url)
+            return (saved, matches != true)
+        }.value
     }
 
     func restore() throws -> (Draft, Data)? {

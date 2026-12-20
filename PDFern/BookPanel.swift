@@ -45,6 +45,7 @@ struct BookPanel: View {
     @State private var tileRenderer = TileRenderer()
     @State private var error: String?
     @State private var busy = false
+    private var isBusy: Bool { busy || session.companion?.editor?.preparing == true }
     @State private var status = ""
     @State private var confirmClose = false
     @State private var saved = [Int: [BookPage]]()
@@ -99,7 +100,8 @@ struct BookPanel: View {
             }
         }
         .padding(18).frame(width: 900, height: 655)
-        .disabled(busy).interactiveDismissDisabled(busy || unsaved)
+        .disabled(isBusy).interactiveDismissDisabled(isBusy || unsaved)
+        .onDisappear { session.companion?.editor?.cancelPreparation() }
         .confirmationDialog("Close without saving all page changes?", isPresented: $confirmClose) {
             Button("Discard Page Changes", role: .destructive) { dismiss() }
             Button("Keep Editing", role: .cancel) {}
@@ -144,7 +146,9 @@ struct BookPanel: View {
             }
             if let other = session.companion, other.editor != nil {
                 Button("Add Other Pane") {
-                    perform { try book.append(other) }
+                    other.editor?.prepareForOrganizer(onFailure: { error = $0.localizedDescription }) {
+                        perform { try book.append(other) }
+                    }
                 }
             }
         }
@@ -264,7 +268,7 @@ struct BookPanel: View {
                             fromByteCount: Int64(firstImageBytes ?? result.count), countStyle: .file))
             }
             if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if busy { ProgressView().controlSize(.small) }
+            if isBusy { ProgressView().controlSize(.small) }
             Button("Prepare Preview", action: prepare).disabled(indices?.isEmpty != false)
             Button(format == "PDF" ? "Save New PDF…" : "Export Images…", action: save)
                 .buttonStyle(.borderedProminent).disabled(result == nil)

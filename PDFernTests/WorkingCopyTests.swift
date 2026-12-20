@@ -48,11 +48,11 @@ final class WorkingCopyTests: XCTestCase {
         return reader
     }
 
-    private func waitForPreparation(_ editor: Editor) async throws {
+    private func waitForPreparation(_ editor: Editor, expecting error: CopyError? = nil) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
         while editor.preparing && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertFalse(editor.preparing)
-        XCTAssertNil(editor.message)
+        XCTAssertEqual(editor.message, error?.localizedDescription)
     }
 
     func testPendingEditRespectsToolChangesAndClose() async throws {
@@ -107,9 +107,7 @@ final class WorkingCopyTests: XCTestCase {
         let editor = try XCTUnwrap(reader.editor)
         editor.toggle()
         try Data(contentsOf: sample("Scan")).write(to: url, options: .atomic)
-        let deadline = ContinuousClock.now + .seconds(10)
-        while editor.preparing && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertEqual(editor.message, CopyError.changed.localizedDescription)
+        try await waitForPreparation(editor, expecting: .changed)
         XCTAssertFalse(editor.showing)
         XCTAssertNil(editor.draft)
         XCTAssertTrue(editor.fields.isEmpty)
@@ -163,6 +161,127 @@ final class WorkingCopyTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), data)
     }
 
+    private func restoreAfterTouch() async throws -> Reader {
+        let url = try sample()
+        let writer = try open(url, store: store(url))
+        let editor = try XCTUnwrap(writer.editor)
+        editor.toggle()
+        try await waitForPreparation(editor)
+        editor.update("Saved answer")
+        editor.finish()
+        XCTAssertTrue(editor.flush())
+        writer.close()
+
+        let original = try SourceStamp(url)
+        try FileManager.default.setAttributes(
+            [.modificationDate: original.modified.addingTimeInterval(-60)], ofItemAtPath: url.path)
+        XCTAssertNotEqual(try SourceStamp(url).modified, original.modified)
+        let store = store(url)
+        let result = try await store.restoreForOpening(url)
+        XCTAssertFalse(result.changed)
+        let saved = try XCTUnwrap(result.saved)
+        let reader = Reader(access: FileAccess(url), document: try XCTUnwrap(PDFDocument(data: saved.1)))
+        reader.editor = try Editor.preparedFixture(url: url, view: reader.view, store: store, restored: saved)
+        XCTAssertEqual(reader.editor?.draft?.answers.fields["fullName"], "Saved answer")
+        return reader
+    }
+
+    func testDiscardAfterTimestampChangeAllowsOrganize() async throws {
+        let reader = try await restoreAfterTouch()
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.discard()
+        reader.organize()
+        try await waitForPreparation(editor)
+        XCTAssertEqual(reader.book?.initial.pages.count, reader.document.pageCount)
+    }
+
+    func testDiscardAfterTimestampChangeAllowsFill() async throws {
+        let reader = try await restoreAfterTouch()
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.discard()
+        editor.toggle()
+        try await waitForPreparation(editor)
+        XCTAssertTrue(editor.showing)
+        editor.update("New answer")
+        XCTAssertEqual(editor.draft?.answers.fields["fullName"], "New answer")
+        XCTAssertEqual(editor.draft?.stamp, try SourceStamp(reader.url))
+    }
+
+    func testDiscardRejectsIdenticalReplacementAfterRestore() async throws {
+        let reader = try await restoreAfterTouch()
+        defer { reader.close() }
+        let url = reader.url
+        let stamp = try SourceStamp(url)
+        let original = try Data(contentsOf: url)
+        try original.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: stamp.modified], ofItemAtPath: url.path)
+        XCTAssertNotEqual(try SourceStamp(url).file, stamp.file)
+        try await assertChangedAfterDiscard(reader, original: original)
+    }
+
+    func testOtherPaneCanCancelAndRetryAfterDiscard() async throws {
+        let other = try await restoreAfterTouch()
+        defer { other.close() }
+        let editor = try XCTUnwrap(other.editor)
+        try editor.discard()
+        var book = PageBook()
+        editor.prepareForOrganizer(onFailure: { XCTFail($0.localizedDescription) }) {
+            XCTFail("Cancelled preparation appended the other pane")
+        }
+        XCTAssertTrue(editor.preparing)
+        editor.cancelPreparation()
+        XCTAssertFalse(editor.preparing)
+        editor.prepareForOrganizer(onFailure: { XCTFail($0.localizedDescription) }) {
+            do { try book.append(other) } catch { XCTFail(error.localizedDescription) }
+        }
+        try await waitForPreparation(editor)
+        XCTAssertEqual(book.pages.count, other.document.pageCount)
+    }
+
+    func testDiscardRejectsContentChangeAfterRestore() async throws {
+        let reader = try await restoreAfterTouch()
+        defer { reader.close() }
+        let url = reader.url
+        let stamp = try SourceStamp(url)
+        let original = try Data(contentsOf: url)
+        let file = try FileHandle(forWritingTo: url)
+        // Change just the PDF version, keeping the document readable and the stamp identical.
+        try file.write(contentsOf: Data("%PDF-1.5".utf8))
+        try file.close()
+        try FileManager.default.setAttributes([.modificationDate: stamp.modified], ofItemAtPath: url.path)
+        XCTAssertEqual(try SourceStamp(url), stamp)
+        XCTAssertNotEqual(try Data(contentsOf: url), original)
+        try await assertChangedAfterDiscard(reader, original: original)
+    }
+
+    private func assertChangedAfterDiscard(_ reader: Reader, original: Data) async throws {
+        let editor = try XCTUnwrap(reader.editor)
+        // A separate reopen must still offer the untouched saved version.
+        let reopened = try await store(reader.url).restoreForOpening(reader.url)
+        XCTAssertTrue(reopened.changed)
+        let saved = try XCTUnwrap(reopened.saved)
+        XCTAssertEqual(saved.0.id, editor.draft?.id)
+        XCTAssertEqual(saved.0.answers.fields["fullName"], "Saved answer")
+        XCTAssertEqual(saved.1, original)
+        try editor.discard()
+        var failure: CopyError?
+        editor.prepareForOrganizer(onFailure: { failure = $0 as? CopyError }) {
+            XCTFail("The organizer accepted a changed companion")
+        }
+        try await waitForPreparation(editor)
+        XCTAssertEqual(failure, .changed)
+        reader.organize()
+        try await waitForPreparation(editor, expecting: .changed)
+        XCTAssertNil(reader.book)
+        editor.message = nil
+        editor.toggle()
+        try await waitForPreparation(editor, expecting: .changed)
+        XCTAssertFalse(editor.showing)
+        XCTAssertNil(editor.draft)
+    }
+
     func testChangedAndIdenticalSourcesStaySeparate() async throws {
         let url = try sample()
         let other = root.appendingPathComponent("other.pdf")
@@ -176,13 +295,23 @@ final class WorkingCopyTests: XCTestCase {
         editor.update("First answer")
         editor.finish()
         XCTAssertTrue(editor.flush())
-        let draft = try XCTUnwrap(store.restore()?.0)
-        XCTAssertTrue(try draft.matches(url))
-        XCTAssertFalse(try draft.matches(other))
+        var draft = try XCTUnwrap(store.restore()?.0)
+        XCTAssertTrue(try draft.refreshStampIfMatching(url))
+        let verified = draft.stamp
+        XCTAssertFalse(try draft.refreshStampIfMatching(other))
+        XCTAssertEqual(draft.stamp, verified)
         XCTAssertNil(try self.store(other).restore())
         try Data("changed".utf8).write(to: url)
-        XCTAssertFalse(try draft.matches(url))
-        XCTAssertEqual(try store.restore()?.1, try Data(contentsOf: other))
+        let result = try await store.restoreForOpening(url)
+        XCTAssertTrue(result.changed)
+        let saved = try XCTUnwrap(result.saved)
+        XCTAssertEqual(saved.0.stamp, verified)
+        XCTAssertEqual(saved.1, try Data(contentsOf: other))
+        let detached = try Editor(
+            url: url, view: reader.view, store: store, prepared: Editor.prepare(saved.1), draft: saved.0,
+            detached: true)
+        XCTAssertEqual(detached.status, "Saved version")
+        XCTAssertEqual(detached.draft?.answers.fields["fullName"], "First answer")
     }
 
     private nonisolated static func attemptSave(_ store: DraftStore, _ draft: Draft, _ source: Data) throws -> Bool {

@@ -142,10 +142,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 var detached = false
                 var changed = false
                 do {
-                    (saved, changed) = try await Task.detached(priority: .userInitiated) {
-                        guard let saved = try store.restore() else { return (nil, false) }
-                        return (saved, (try? saved.0.matches(url)) != true)
-                    }.value
+                    (saved, changed) = try await store.restoreForOpening(url)
                 } catch {
                     let alert = NSAlert()
                     alert.messageText = "Working copy unavailable"
