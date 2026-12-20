@@ -39,6 +39,8 @@ Quit PDFern before dragging the new copy into Applications. Local builds do not 
 
 Markup is part of the encrypted working copy. The page organizer is a temporary workspace. Save each assembled PDF before closing it. The original and the existing draft are unchanged. To start from images alone, choose **Create PDF from Images or Files** in Recents. Crops and markup never securely erase content.
 
+If an edited form has blank required fields, **Organize & Export** and **Add Other Pane** ask whether to continue with a draft. Pages from that form carry the draft warning through page transfers and add **DRAFT** to the suggested output name. You can still organize untouched blank forms without a warning.
+
 For PDF output, choose Original, Balanced or Smaller. In the organizer, **Prepare Preview** builds the file, checks it, and shows its actual size. PNG and JPEG outputs are unencrypted. Use a new destination for every copy.
 
 ### Save a PDF without its opening password

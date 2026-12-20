@@ -70,6 +70,7 @@ final class Editor {
     private(set) var exporting = false
     var focus = 0
     var message: String?
+    @ObservationIgnored var presentDraftAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
     var text = ""
     var hasDraft: Bool { draft != nil }
     var canUndo: Bool { draft?.undo.isEmpty == false }
@@ -1502,16 +1503,24 @@ extension Editor {
             return nil
         }
         let pending = review?.pending.count ?? 0
-        guard pending > 0 || requiredBlanks > 0 || draft?.signatureRemoved == true else { return "" }
+        let missing = requiredBlanks
+        guard pending > 0 || missing > 0 || draft?.signatureRemoved == true else { return "" }
         let alert = NSAlert()
         alert.messageText = "Save an unfinished draft?"
-        alert.informativeText =
-            "\(pending) answers are unresolved. \(requiredBlanks) required fields are blank. Suggestions are excluded."
-            + (draft?.signatureRemoved == true
-                ? " The signature needs new approval and won’t be included." : "")
+        var reasons = [String]()
+        if missing > 0 {
+            reasons.append(missing == 1 ? "One required field is blank." : "\(missing) required fields are blank.")
+        }
+        if pending > 0 {
+            reasons.append("Unresolved answers: \(pending). Suggestions are excluded.")
+        }
+        if draft?.signatureRemoved == true {
+            reasons.append("The signature needs new approval and won’t be included.")
+        }
+        alert.informativeText = reasons.joined(separator: " ")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Continue with Draft")
-        return alert.runModal() == .alertSecondButtonReturn ? " - DRAFT" : nil
+        return presentDraftAlert(alert) == .alertSecondButtonReturn ? " - DRAFT" : nil
     }
 
     // Transient consent belongs to the displayed value and cannot travel with undo history.
@@ -1790,22 +1799,26 @@ extension Editor {
         schedule()
     }
 
-    func pageSource() throws -> Data {
+    func pageSource() throws -> (data: Data, suffix: String)? {
         guard !hasRedactions else { throw CopyError.pendingRedactions }
         guard !exporting, pendingMark == nil, draft?.signatures?.isEmpty != false else {
             throw BookError.signed
         }
-        guard review?.pending.isEmpty != false, !overflow, draft?.signatureRemoved != true else {
-            throw CopyError.incomplete
-        }
+        if target != nil, view.window?.makeFirstResponder(nil) == false { return nil }
         finish()
+        guard !overflow else { throw CopyError.overflow }
+        guard review?.pending.isEmpty != false, draft?.signatureRemoved != true else {
+            throw BookError.review
+        }
+        // An untouched template is a page source, even if it has required fields.
+        guard let suffix = hasDraft ? exportSuffix() : "" else { return nil }
         inspector = nil
         let data = try source ?? Data(contentsOf: url)
         guard let draft else {
             guard try SourceStamp(url) == stamp else { throw CopyError.changed }
-            return data
+            return (data, suffix)
         }
-        return try ExportJob(source: data, draft: draft, kind: .editable).render()
+        return (try ExportJob(source: data, draft: draft, kind: .editable).render(), suffix)
     }
 }
 
