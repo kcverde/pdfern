@@ -373,6 +373,118 @@ final class ProfileTests: XCTestCase {
         XCTAssertTrue(editor.autofillSetup.oneOffNote.isEmpty)
     }
 
+    func testReopenedAutofillPreservesEmptySelectionWithoutSessionInputs() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya", references: [old]), creating: true)
+        let reader = try open(url, vault: vault)
+        let editor = try XCTUnwrap(reader.editor)
+        editor.openAutofill()
+        editor.autofillSetup.selectedReferenceIDs.remove(old.id)
+        editor.autofillSetup.sessionFiles = [ReferenceFile(name: "Session.pdf", pages: old.pages)]
+        editor.autofillSetup.oneOffNote = "My plate is XYZ 987."
+        let setup = editor.autofillSetup
+        try editor.propose(
+            profile: profile, referenceIDs: setup.selectedReferenceIDs, session: setup.sessionFiles,
+            note: setup.oneOffNote)
+        XCTAssertTrue(editor.flush())
+        reader.close()
+
+        let resumed = try open(url, vault: makeVault())
+        defer { resumed.close() }
+        let restored = try XCTUnwrap(resumed.editor)
+        restored.openAutofill()
+        XCTAssertEqual(restored.inspector, .review)
+        XCTAssertEqual(restored.review?.referenceIDs, [])
+        restored.openInspector(.setup)
+        XCTAssertEqual(restored.autofillSetup.selectedProfileID, profile.id)
+        XCTAssertEqual(restored.autofillSetup.selectedReferenceIDs, [])
+        XCTAssertTrue(restored.autofillSetup.sessionFiles.isEmpty)
+        XCTAssertTrue(restored.autofillSetup.oneOffNote.isEmpty)
+        try restored.propose(profile: profile, referenceIDs: restored.autofillSetup.selectedReferenceIDs)
+        XCTAssertNil(restored.proposal("street"))
+    }
+
+    func testReopenedAutofillFiltersSavedReferencesAndKeepsLiveChoicesByProfile() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let removed = ReferenceFile(name: "Removed", pages: old.pages)
+        let excluded = ReferenceFile(name: "Excluded", pages: old.pages)
+        let added = ReferenceFile(name: "Added", pages: old.pages)
+        var profile = try vault.save(
+            Profile(name: "Maya", references: [old, removed, excluded]), creating: true)
+        let other = try vault.save(Profile(name: "Other", references: [excluded]), creating: true)
+        let reader = try open(url, vault: vault)
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: profile, referenceIDs: [old.id, removed.id])
+        XCTAssertTrue(editor.flush())
+        reader.close()
+        profile.references = [old, excluded, added]
+        profile = try vault.save(profile)
+
+        let resumed = try open(url, vault: makeVault())
+        defer { resumed.close() }
+        let restored = try XCTUnwrap(resumed.editor)
+        restored.openAutofill()
+        restored.openInspector(.setup)
+        XCTAssertEqual(restored.autofillSetup.selectedReferenceIDs, [old.id])
+        restored.selectAutofillProfile(other)
+        XCTAssertEqual(restored.autofillSetup.selectedReferenceIDs, [excluded.id])
+        restored.selectAutofillProfile(profile)
+        XCTAssertEqual(restored.autofillSetup.selectedReferenceIDs, [old.id])
+        restored.autofillSetup.selectedReferenceIDs.removeAll()
+        restored.openInspector(.review)
+        restored.openInspector(.setup)
+        XCTAssertEqual(restored.autofillSetup.selectedReferenceIDs, [])
+        restored.selectAutofillProfile(other)
+        restored.selectAutofillProfile(profile)
+        XCTAssertEqual(restored.autofillSetup.selectedReferenceIDs, [])
+    }
+
+    func testAdjustFieldsKeepsLiveReferencesWhenReviewUsedNone() async throws {
+        let url = try fixture()
+        let vault = makeVault()
+        var profile = try vault.save(Profile(name: "Maya", references: [old]), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try await scan(reader)
+        try editor.propose(profile: profile, referenceIDs: [])
+        editor.openInspector(.setup)
+        profile.references.append(ReferenceFile(name: "New", pages: old.pages))
+        profile = try vault.save(profile)
+        editor.selectAutofillProfile(profile)
+        XCTAssertEqual(editor.autofillSetup.selectedReferenceIDs, [])
+        editor.autofillSetup.selectedReferenceIDs.insert(old.id)
+        reader.adjustFields()
+        XCTAssertTrue(reader.returnToAutofill)
+        reader.backToAutofill()
+        XCTAssertEqual(editor.inspector, .setup)
+        XCTAssertEqual(editor.autofillSetup.selectedReferenceIDs, [old.id])
+        XCTAssertEqual(editor.review?.referenceIDs, [])
+    }
+
+    func testLegacyReviewWithoutReferenceIDsUsesInitialSetupDefaults() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya", references: [old]), creating: true)
+        let source = try Data(contentsOf: url)
+        var draft = Draft(stamp: try SourceStamp(url), source: source)
+        draft.answers.review = Review(
+            profileID: profile.id, revision: profile.revision, name: profile.name, items: [])
+        let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { [key] _ in key }
+        try store.flush(draft, source: source)
+
+        let reader = try open(url, vault: makeVault())
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        editor.openAutofill()
+        XCTAssertEqual(editor.inspector, .review)
+        XCTAssertNil(editor.review?.referenceIDs)
+        editor.openInspector(.setup)
+        XCTAssertEqual(editor.autofillSetup.selectedReferenceIDs, [old.id])
+    }
+
     func testAutofillRoutesToReviewAndRespectsExplicitProfile() throws {
         let url = try fixture()
         let vault = makeVault()
@@ -392,7 +504,7 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(editor.autofillSetup.selectedProfileID, person.id)
         editor.autofillSetup.oneOffNote = "Private"
         editor.autofillSetup.sessionFiles = [old]
-        editor.autofillSetup.select(other)
+        editor.selectAutofillProfile(other)
         editor.openInspector(.setup)
         XCTAssertEqual(editor.autofillSetup.selectedProfileID, other.id)
         XCTAssertTrue(editor.autofillSetup.sessionFiles.isEmpty)
