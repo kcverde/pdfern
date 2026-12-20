@@ -304,6 +304,7 @@ enum PDFDestinationWriter {
         guard try currentDigest() == before
         else { throw CopyError.changed }
         if verifyStaging { try verify(temporary, against: bytes) }
+        try Task.checkCancellation()
         guard renamex_np(temporary.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

@@ -1861,7 +1861,8 @@ extension Editor {
         schedule()
     }
 
-    func pageSource() throws -> (data: Data, suffix: String)? {
+    func pageSource() throws -> PageSource? {
+        guard view.document != nil else { throw CopyError.changed }
         guard !hasRedactions else { throw CopyError.pendingRedactions }
         guard !exporting, pendingMark == nil, draft?.signatures?.isEmpty != false else {
             throw BookError.signed
@@ -1873,14 +1874,12 @@ extension Editor {
             throw BookError.review
         }
         // An untouched template is a page source, even if it has required fields.
+        let version = editVersion
         guard let suffix = hasDraft ? exportSuffix() : "" else { return nil }
+        guard version == editVersion, view.document != nil else { throw CopyError.changed }
         inspector = nil
-        let data = try source ?? Data(contentsOf: url)
-        guard let draft else {
-            guard try SourceStamp(url) == stamp else { throw CopyError.changed }
-            return (data, suffix)
-        }
-        return (try ExportJob(source: data, draft: draft, kind: .editable).render(), suffix)
+        return PageSource(
+            url: url, stamp: stamp, bytes: source, draft: draft, suffix: suffix, version: version)
     }
 }
 

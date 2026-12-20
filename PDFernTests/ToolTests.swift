@@ -1,5 +1,6 @@
 import CryptoKit
 import PDFKit
+import SwiftUI
 import XCTest
 
 @testable import PDFern
@@ -32,7 +33,7 @@ final class ToolTests: XCTestCase {
         return reader
     }
 
-    func testOrganizerRequiresDraftConsentForEditedForm() throws {
+    func testOrganizerRequiresDraftConsentForEditedForm() async throws {
         let reader = try requiredForm()
         defer { reader.close() }
         let editor = try XCTUnwrap(reader.editor)
@@ -57,7 +58,10 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(ordinary.suffix, " - DRAFT")
         reader.saveSession = nil
         reader.organize()
-        let book = try XCTUnwrap(reader.book?.initial)
+        let session = try XCTUnwrap(reader.book)
+        session.load()
+        await session.task?.value
+        let book = session.book
         let all = IndexSet(book.pages.indices)
         XCTAssertEqual(book.exportSuffix(for: all), ordinary.suffix)
         let data = try book.render(indices: all, quality: .original, password: "")
@@ -87,7 +91,7 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(source.suffix, "")
         XCTAssertEqual(editor.requiredBlanks, 0)
         XCTAssertTrue(try XCTUnwrap(editor.review).pending.isEmpty)
-        let pdf = try XCTUnwrap(PDFDocument(data: source.data))
+        let pdf = try XCTUnwrap(PDFDocument(data: try source.render()))
         XCTAssertEqual(Form.widgets(pdf).first { $0.fieldName == "fullName" }?.widgetStringValue, "Maya Chen")
     }
 
@@ -121,11 +125,11 @@ final class ToolTests: XCTestCase {
         field.commit = { [weak editor] in editor?.update("Maya Chen") }
         let source = try XCTUnwrap(editor.pageSource())
         XCTAssertEqual(source.suffix, "")
-        let pdf = try XCTUnwrap(PDFDocument(data: source.data))
+        let pdf = try XCTUnwrap(PDFDocument(data: try source.render()))
         XCTAssertEqual(Form.widgets(pdf).first { $0.fieldName == "fullName" }?.widgetStringValue, "Maya Chen")
     }
 
-    func testOrganizerTemplateAndCompanionDraft() throws {
+    func testOrganizerTemplateAndCompanionDraft() async throws {
         let reader = try requiredForm()
         let other = try requiredForm()
         defer {
@@ -137,16 +141,21 @@ final class ToolTests: XCTestCase {
         editor.update("Portland")
         reader.organize(beside: other)
         let session = try XCTUnwrap(reader.book)
-        var book = session.initial
-        XCTAssertEqual(book.sources, [try Data(contentsOf: reader.url)])
-        try book.change { $0[0].rotation = 90 }
-        let companion = try XCTUnwrap(session.companion)
+        session.load()
+        await session.task?.value
+        XCTAssertEqual(session.book.sources, [try Data(contentsOf: reader.url)])
+        try session.book.change { $0[0].rotation = 90 }
+        XCTAssertTrue(session.companion === other)
         editor.presentDraftAlert = { _ in .alertFirstButtonReturn }
-        XCTAssertFalse(try book.append(companion))
-        XCTAssertEqual(book.sources.count, 1)
-        XCTAssertEqual(book.pages.count, 1)
+        session.addCompanion()
+        XCTAssertNil(session.task)
+        XCTAssertEqual(session.book.sources.count, 1)
+        XCTAssertEqual(session.book.pages.count, 1)
         editor.presentDraftAlert = { _ in .alertSecondButtonReturn }
-        XCTAssertTrue(try book.append(companion))
+        session.addCompanion()
+        await session.task?.value
+        var book = session.book
+        XCTAssertEqual(book.pages.count, 2)
         XCTAssertEqual(book.exportSuffix(for: IndexSet(integer: 0)), "")
         XCTAssertEqual(book.exportSuffix(for: IndexSet(book.pages.indices)), " - DRAFT")
         try book.transfer(IndexSet(integer: 1), move: true)
@@ -164,6 +173,204 @@ final class ToolTests: XCTestCase {
         editor.update(String(repeating: "W", count: city.limit > 0 ? city.limit : 200))
         XCTAssertTrue(editor.overflow)
         XCTAssertThrowsError(try editor.pageSource()) { XCTAssertEqual($0 as? CopyError, .overflow) }
+    }
+
+    func testOrganizerCancellationFailureAndSupersededResults() async throws {
+        let reader = try requiredForm()
+        defer { reader.close() }
+        reader.organize()
+        let session = try XCTUnwrap(reader.book)
+        session.load()
+        await session.task?.value
+        XCTAssertEqual(session.book.pages.count, 1)
+        try session.book.change { $0[0].rotation = 90 }
+        let arranged = session.book.arrangement
+        let missing = reader.url.deletingLastPathComponent().appendingPathComponent("Missing.pdf")
+        session.importFiles([reader.url, missing])
+        await session.task?.value
+        XCTAssertNotNil(session.error)
+        XCTAssertEqual(session.book.sources.count, 1)
+        XCTAssertEqual(session.book.arrangement, arranged)
+
+        session.importFiles([reader.url])
+        let canceled = try XCTUnwrap(session.task)
+        session.cancel()
+        session.importFiles([reader.url])
+        let replacement = try XCTUnwrap(session.task)
+        await canceled.value
+        await replacement.value
+        XCTAssertNil(session.error)
+        XCTAssertEqual(session.book.pages.count, 2)
+        session.book.step(back: true)
+        XCTAssertEqual(session.book.arrangement, arranged)
+
+        session.importFiles([reader.url])
+        try session.book.change { $0[0].rotation = 180 }
+        await session.task?.value
+        XCTAssertEqual(session.book.pages.map(\.rotation), [180])
+        let original = try Data(contentsOf: reader.url)
+        session.save(Data(), to: reader.url) { XCTFail("Replaced the original") }
+        await session.task?.value
+        XCTAssertNotNil(session.error)
+        XCTAssertEqual(try Data(contentsOf: reader.url), original)
+        session.save(original, to: missing) { XCTFail("Published canceled save") }
+        let save = try XCTUnwrap(session.task)
+        session.cancel()
+        await save.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
+        session.importFiles([reader.url])
+        let pending = try XCTUnwrap(session.task)
+        reader.close()
+        await pending.value
+        XCTAssertNil(session.progress)
+        XCTAssertEqual(session.book.pages.map(\.rotation), [180])
+    }
+
+    func testOrganizerRejectsChangedPaneAndDismissedSession() async throws {
+        let reader = try requiredForm()
+        let other = try requiredForm()
+        defer {
+            reader.close()
+            other.close()
+        }
+        reader.organize(beside: other)
+        let session = try XCTUnwrap(reader.book)
+        session.load()
+        await session.task?.value
+        session.addCompanion()
+        let editor = try XCTUnwrap(other.editor)
+        editor.select(.field("fullName"))
+        editor.update("New value")
+        await session.task?.value
+        XCTAssertNotNil(session.error)
+        XCTAssertEqual(session.book.arrangement, session.initial)
+        session.addCompanion()
+        let pending = try XCTUnwrap(session.task)
+        reader.book = nil
+        reader.organize()
+        await pending.value
+        XCTAssertEqual(session.book.arrangement, session.initial)
+        XCTAssertTrue(try XCTUnwrap(reader.book).book.pages.isEmpty)
+    }
+
+    func testOrganizerSkipsDraftPromptForClosedPane() throws {
+        let reader = try requiredForm()
+        defer { reader.close() }
+        let other = try requiredForm()
+        let editor = try XCTUnwrap(other.editor)
+        editor.select(.field("city"))
+        editor.update("Portland")
+        editor.finish()
+        XCTAssertEqual(editor.requiredBlanks, 1)
+        reader.organize(beside: other)
+        let session = try XCTUnwrap(reader.book)
+        other.close()
+        session.addCompanion()
+        XCTAssertNil(session.task)
+        XCTAssertNil(session.error)
+        XCTAssertThrowsError(try editor.pageSource()) { XCTAssertEqual($0 as? CopyError, .changed) }
+    }
+
+    func testOrganizerImageImportProtectedPreviewAndExportFailures() async throws {
+        let reader = try requiredForm()
+        defer { reader.close() }
+        let session = try XCTUnwrap(BookSession())
+        let folder = reader.url.deletingLastPathComponent()
+        let image = folder.appendingPathComponent("Page.png")
+        let bytes = try Data(contentsOf: reader.url)
+        try PageBook.raster(bytes, page: 0, dpi: 72, jpeg: nil).write(to: image)
+        session.importFiles([reader.url, image])
+        await session.task?.value
+        XCTAssertEqual(session.book.pages.map(\.name), ["Required.pdf", "Page.png"])
+        let indices = IndexSet([0, 1])
+        session.run("Preparing…") { book in
+            try BookPreview(
+                book, indices: indices, quality: .original, password: "Synthetic-123", dpi: nil, jpeg: nil)
+        } apply: { preview in
+            let document = try XCTUnwrap(PDFDocument(data: preview.bytes))
+            XCTAssertTrue(document.isLocked)
+            XCTAssertTrue(document.unlock(withPassword: "Synthetic-123"))
+            XCTAssertEqual(document.pageCount, 2)
+        }
+        await session.task?.value
+        XCTAssertNil(session.error)
+        let single = IndexSet(integer: 4)
+        XCTAssertThrowsError(try BookPreview.writeImages(bytes, indices: single, to: folder, dpi: 72, jpeg: nil)) {
+            XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteFileExists)
+        }
+        let failed = folder.appendingPathComponent("Partial")
+        XCTAssertThrowsError(try BookPreview.writeImages(bytes, indices: single, to: failed, dpi: 5000, jpeg: nil)) {
+            guard case SaveError.images("Partial") = $0 else { return XCTFail("Expected partial export error") }
+        }
+        let output = folder.appendingPathComponent("Images")
+        try BookPreview.writeImages(bytes, indices: single, to: output, dpi: 72, jpeg: 0.8)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), ["Page-5.jpg"])
+        let canceled = Task {
+            try BookPreview.writeImages(bytes, indices: single, to: folder.appendingPathComponent("Canceled"),
+                                        dpi: 72, jpeg: nil)
+        }
+        canceled.cancel()
+        do {
+            try await canceled.value
+            XCTFail("Export should have stopped")
+        } catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("Canceled").path))
+    }
+
+    func testHostedOrganizerCancellation() async throws {
+        let reader = try requiredForm()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        reader.organize()
+        let session = try XCTUnwrap(reader.book)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while session.loading && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(session.book.pages.count, 1)
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        try session.book.change { $0[0].rotation = 90 }
+        let arrangement = session.book.arrangement
+        try await Task.sleep(for: .milliseconds(350))
+        let started = expectation(description: "Detached worker started")
+        let gate = DispatchSemaphore(value: 0)
+        session.run("Adding files…") { _ in
+            XCTAssertFalse(Thread.isMainThread)
+            started.fulfill()
+            XCTAssertEqual(gate.wait(timeout: .now() + 10), .success)
+            XCTAssertTrue(Task.isCancelled)
+            return PageBook()
+        } apply: { session.book = $0 }
+        let pending = try XCTUnwrap(session.task)
+        await fulfillment(of: [started], timeout: 10)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNotNil(session.progress)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: sheet.windowNumber,
+            context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        sheet.sendEvent(escape)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(session.progress)
+        session.importFiles([reader.url])
+        let replacement = session.task
+        gate.signal()
+        await pending.value
+        await replacement?.value
+        XCTAssertNil(session.error)
+        XCTAssertEqual(session.book.pages.count, 2)
+        session.book.step(back: true)
+        XCTAssertEqual(session.book.arrangement, arrangement)
+        XCTAssertTrue(window.attachedSheet === sheet)
+        reader.book = nil
     }
 
     func testAssemblyAndIndependentWidgets() throws {

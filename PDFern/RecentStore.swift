@@ -4,7 +4,7 @@ import Observation
 import Security
 
 // A bookmark grants read access only while a thumbnail or document needs it.
-final class FileAccess {
+final class FileAccess: Sendable {
     let url: URL
     private let scoped: Bool
 
