@@ -114,6 +114,7 @@ struct PageBook {
         }
         if let root = pdf.outlineRoot { collect(root, depth: 0) }
         let items = try (0..<pdf.pageCount).map { i in
+            try Task.checkCancellation()
             guard let page = pdf.page(at: i) else { throw BookError.source }
             let size = page.bounds(for: .cropBox).size
             guard size.width.isFinite, size.height.isFinite, min(size.width, size.height) > 0 else {
@@ -188,6 +189,7 @@ struct PageBook {
         let (output, check) = try Self.prepare(base, count: order.count, quality: quality, password: password)
         var originals: [Int: PDFDocument] = [:]
         for (i, item) in order.enumerated() {
+            try Task.checkCancellation()
             if originals[item.source] == nil {
                 originals[item.source] = PDFDocument(data: sources[item.source])
             }

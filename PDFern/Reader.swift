@@ -109,7 +109,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     func pdfViewWillClick(onLink sender: PDFView, with url: URL) {}
 
     enum Panel { case pages, search, scan, ask }
-    private var access: FileAccess?
+    private(set) var access: FileAccess?
     let url: URL
     let document: PDFDocument
     let view = ReadingView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
@@ -146,15 +146,14 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         }
     }
 
-    var book: BookSession?
+    var book: BookSession? {
+        didSet { if oldValue !== book { oldValue?.close() } }
+    }
     func organize(beside other: Reader? = nil) {
-        guard !hasModalSheet, let editor else { return }
-        editor.cancelPreparation()
-        editor.prepareForOrganizer { [weak self, weak other] in
-            guard let self, !self.hasModalSheet else { return }
-            do { self.book = try BookSession(reader: self, companion: other) } catch {
-                self.editor?.message = error.localizedDescription
-            }
+        guard !hasModalSheet else { return }
+        editor?.cancelPreparation()
+        do { book = try BookSession(reader: self, companion: other) } catch {
+            editor?.message = error.localizedDescription
         }
     }
     private(set) var selectionRequest = 0
@@ -284,6 +283,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     }
 
     func close() {
+        book = nil
         editor?.cancelPreparation()
         scans?.cancel()
         clearRecognitionMark()

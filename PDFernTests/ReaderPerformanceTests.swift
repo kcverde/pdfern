@@ -1,3 +1,4 @@
+import CryptoKit
 import PDFKit
 import XCTest
 
@@ -120,6 +121,87 @@ final class ReaderPerformanceTests: XCTestCase {
         print(
             "Reader benchmark ms first \(Int(opening.removeFirst())) warmP95 \(p95(opening)) pageJumpP95 \(p95(scroll)) search \(search) close \(Int(now()-closing)) processPeakMiB \(usage.ru_maxrss/1_048_576)"
         )
+    }
+
+    // M3 Pro, arm64 Debug, one run in ms. Before: init 213, companion 211, import 46, save 5.5.
+    // After: init 0.76, submissions under 1 each. Worker totals including scheduling: open 222,
+    // companion 257, import 49, save 6. Five PNGs at 72 dpi took 121 before and 93 after.
+    func testOrganizerWork() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("Synthetic.pdf")
+        let sample = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "Northbank-Form", withExtension: "pdf"))
+        let form = PDFDocument()
+        for index in 0..<90 {
+            let source = try XCTUnwrap(PDFDocument(url: sample))
+            let page = try XCTUnwrap(source.page(at: 0))
+            for widget in page.annotations where widget.type == "Widget" {
+                widget.fieldName = "p\(index)_\(try XCTUnwrap(widget.fieldName))"
+            }
+            form.insert(page, at: index)
+        }
+        try XCTUnwrap(form.dataRepresentation()).write(to: url)
+        let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+        defer { reader.close() }
+        let key = SymmetricKey(size: .bits256)
+        let store = DraftStore(url: url, root: root.appendingPathComponent("drafts")) { _ in key }
+        let vault = ProfileVault(file: root.appendingPathComponent("people")) { _ in key }
+        let editor = try Editor.preparedFixture(url: url, view: reader.view, store: store, profileVault: vault)
+        reader.editor = editor
+        editor.select(.field("p0_fullName"))
+        editor.update("Maya Chen")
+        editor.finish()
+        let start = now()
+        let session = try XCTUnwrap(BookSession(reader: reader, companion: reader))
+        print("Organizer init ms \(now() - start)")
+        XCTAssertTrue(session.book.pages.isEmpty)
+        func measureJob(_ label: String, _ action: () -> Void) async throws {
+            let start = now()
+            action()
+            let submission = now() - start
+            let job = try XCTUnwrap(session.task)
+            XCTAssertNotNil(session.progress)
+            var ticks = 0
+            let heartbeat = Task { @MainActor in
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .milliseconds(2))
+                    ticks += 1
+                }
+            }
+            await job.value
+            heartbeat.cancel()
+            XCTAssertNil(session.error)
+            XCTAssertNil(session.progress)
+            print("Organizer \(label) ms submit \(submission) total \(now() - start) main ticks \(ticks)")
+        }
+        try await measureJob("open", session.load)
+        XCTAssertEqual(session.book.pages.count, 90)
+        let bytes = try XCTUnwrap(session.book.sources.first)
+        try await measureJob("companion", session.addCompanion)
+        XCTAssertEqual(session.book.pages.count, 180)
+        try await measureJob("import") { session.importFiles([url, sample]) }
+        XCTAssertEqual(session.book.pages.count, 271)
+        let destination = root.appendingPathComponent("Copy.pdf")
+        try await measureJob("save") { session.save(bytes, to: destination) {} }
+        XCTAssertEqual(try Data(contentsOf: destination), bytes)
+        let indices = IndexSet([0, 2, 4, 6, 8])
+        var preview: BookPreview?
+        try await measureJob("preview") {
+            session.run("Preparing…") { book in
+                try BookPreview(book, indices: indices, quality: .original, password: "", dpi: 72, jpeg: nil)
+            } apply: { preview = $0 }
+        }
+        let range = try XCTUnwrap(preview?.bytes)
+        let folder = root.appendingPathComponent("Images")
+        try await measureJob("images") {
+            session.run("Exporting…") { _ in
+                try BookPreview.writeImages(range, indices: indices, to: folder, dpi: 72, jpeg: nil)
+            } apply: {}
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(files.sorted(), indices.map { "Page-\($0 + 1).png" })
     }
 
     // Measure synchronous editing only, without SwiftUI layout, autosave or a screen refresh.

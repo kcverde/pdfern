@@ -1,35 +1,224 @@
+import CryptoKit
 import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension PageBook {
-    @MainActor @discardableResult
-    mutating func append(_ reader: Reader) throws -> Bool {
-        guard let editor = reader.editor else { throw BookError.source }
-        guard let source = try editor.pageSource() else { return false }
-        try append(source.data, name: reader.url.lastPathComponent, exportSuffix: source.suffix)
-        return true
+// Snapshot the editor only after the field editor has committed and any draft warning was accepted.
+struct PageSource: Sendable {
+    let url: URL
+    let stamp: SourceStamp?
+    let restoredDigest: Data?
+    let bytes: Data?
+    let draft: Draft?
+    let suffix: String
+    let version: UUID
+
+    func render() throws -> Data {
+        if let draft {
+            guard let bytes else { throw CopyError.changed }
+            return try ExportJob(source: bytes, draft: draft, kind: .editable).render()
+        }
+        guard try SourceStamp(url) == stamp else { throw CopyError.changed }
+        // After discard the view still shows the restored version. Check the live
+        // bytes even when an in-place edit preserved both date and size.
+        let cached = restoredDigest == nil ? bytes : nil
+        let data = try cached ?? Data(contentsOf: url)
+        try Task.checkCancellation()
+        if let restoredDigest, Data(SHA256.hash(data: data)) != restoredDigest { throw CopyError.changed }
+        guard try SourceStamp(url) == stamp else { throw CopyError.changed }
+        return data
     }
 }
 
-struct BookSession: Identifiable {
-    let id = UUID()
-    let source: URL?
-    let initial: PageBook
-    let companion: Reader?
+struct BookPreview: Sendable {
+    let bytes: Data
+    let thumbnail: CGImage
+    let firstImageBytes: Int?
 
-    @MainActor init?(reader: Reader? = nil, companion: Reader? = nil) throws {
+    init(_ book: PageBook, indices: IndexSet, quality: Quality, password: String, dpi: Int?, jpeg: Double?)
+        throws
+    {
+        bytes = try book.render(indices: indices, quality: quality, password: password)
+        try Task.checkCancellation()
+        guard let pdf = PDFDocument(data: bytes), !pdf.isLocked || pdf.unlock(withPassword: password)
+        else { throw BookError.failed }
+        if let dpi {
+            let image = try PageBook.raster(pdf, page: 0, dpi: dpi, jpeg: jpeg)
+            guard let source = CGImageSourceCreateWithData(image as CFData, nil),
+                let preview = CGImageSourceCreateThumbnailAtIndex(
+                    source, 0,
+                    [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                     kCGImageSourceThumbnailMaxPixelSize: 400] as CFDictionary)
+            else { throw BookError.image }
+            thumbnail = preview
+            firstImageBytes = image.count
+        } else {
+            guard let preview = pdf.page(at: 0)?.thumbnail(
+                of: CGSize(width: 400, height: 400), for: .cropBox
+            ).cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw BookError.failed }
+            thumbnail = preview
+            firstImageBytes = nil
+        }
+    }
+
+    // The prepared PDF contains only the requested pages, in range order.
+    static func writeImages(_ bytes: Data, indices: IndexSet, to output: URL, dpi: Int, jpeg: Double?) throws {
+        guard let pdf = PDFDocument(data: bytes), !pdf.isLocked, pdf.pageCount == indices.count else {
+            throw BookError.image
+        }
+        try Task.checkCancellation()
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        do {
+            for (index, page) in indices.enumerated() {
+                try autoreleasepool {
+                    try Task.checkCancellation()
+                    let data = try PageBook.raster(pdf, page: index, dpi: dpi, jpeg: jpeg)
+                    let file = output.appendingPathComponent("Page-\(page + 1)." + (jpeg == nil ? "png" : "jpg"))
+                    try Task.checkCancellation()
+                    try data.write(to: file, options: .withoutOverwriting)
+                }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SaveError.images(output.lastPathComponent)
+        }
+    }
+}
+
+@MainActor @Observable
+final class BookSession: Identifiable {
+    let id = UUID()
+    private weak var reader: Reader?
+    let companion: Reader?
+    private var opening: PageSource?
+    private(set) var initial = PageBook.Arrangement()
+    var book = PageBook()
+    var error: String?
+    private(set) var progress: String?
+    private(set) var task: Task<Void, Never>?
+    private var closed = false
+    var loading: Bool { opening != nil }
+    var busy: Bool { task != nil }
+
+    init?(reader: Reader? = nil, companion: Reader? = nil) throws {
+        self.reader = reader
         self.companion = companion
-        source = reader?.url
-        var book = PageBook()
-        if let reader, try !book.append(reader) { return nil }
-        initial = book
+        if let reader {
+            guard let editor = reader.editor else { throw BookError.source }
+            guard let source = try editor.pageSource() else { return nil }
+            opening = source
+        }
+    }
+
+    func close() {
+        closed = true
+        cancel()
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        progress = nil
+    }
+
+    // A canceled waiter can never publish even if a PDFKit call finishes after a new job starts.
+    func run<Value: Sendable>(
+        _ message: String, work: @escaping @Sendable (PageBook) throws -> Value,
+        apply: @escaping @MainActor (Value) throws -> Void
+    ) {
+        guard !closed, !busy else { return }
+        let snapshot = book
+        let access = reader?.access
+        progress = message
+        error = nil
+        task = Task {
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) {
+                defer { withExtendedLifetime(access) {} }
+                try Task.checkCancellation()
+                return try work(snapshot)
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.result
+            } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            task = nil
+            progress = nil
+            guard book.side == snapshot.side, book.arrangement == snapshot.arrangement,
+                book.sources.count == snapshot.sources.count else { return }
+            do { try apply(result.get()) } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func load() {
+        guard let opening, let reader else { return }
+        append(opening, from: reader, initialLoad: true)
+    }
+
+    func addCompanion() {
+        guard !busy, !closed, let companion, companion.view.document != nil,
+            let editor = companion.editor else { return }
+        do {
+            guard let source = try editor.pageSource() else { return }
+            append(source, from: companion, initialLoad: false)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func append(_ source: PageSource, from pane: Reader, initialLoad: Bool) {
+        let access = pane.access
+        run(initialLoad ? "Opening pages…" : "Adding other pane…") { book in
+            defer { withExtendedLifetime(access) {} }
+            var next = book
+            let bytes = try source.render()
+            try Task.checkCancellation()
+            try next.append(bytes, name: source.url.lastPathComponent, exportSuffix: source.suffix)
+            return next
+        } apply: { [self] next in
+            guard pane.view.document != nil, let editor = pane.editor, editor.editVersion == source.version,
+                !editor.hasRedactions, editor.pendingMark == nil, !editor.exporting
+            else { throw CopyError.changed }
+            book = next
+            if initialLoad {
+                initial = next.arrangement
+                opening = nil
+            }
+        }
+    }
+
+    func importFiles(_ urls: [URL]) {
+        run("Adding files…") { book in
+            var next = book
+            for url in urls {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let access = FileAccess(url)
+                    defer { withExtendedLifetime(access) {} }
+                    let data = try url.pathExtension.lowercased() == "pdf"
+                        ? Data(contentsOf: url) : PageBook.imagePDF(url)
+                    try next.append(data, name: url.lastPathComponent)
+                }
+            }
+            return next
+        } apply: { self.book = $0 }
+    }
+
+    func save(_ bytes: Data, to url: URL, completion: @escaping @MainActor () -> Void) {
+        let original = reader?.url
+        run("Saving PDF…") { _ in
+            let access = FileAccess(url)
+            defer { withExtendedLifetime(access) {} }
+            try PDFDestinationWriter.write(to: url, original: original, verifyStaging: true) {
+                try Task.checkCancellation()
+                return bytes
+            }
+        } apply: { completion() }
     }
 }
 
 struct BookPanel: View {
-    let session: BookSession
-    @State private var book: PageBook
+    @Bindable var session: BookSession
+    private var book: PageBook { session.book }
     @State private var selected = 0
     @State private var range = ""
     @State private var quality = Quality.original
@@ -39,29 +228,19 @@ struct BookPanel: View {
     @State private var format = "PDF"
     @State private var dpi = 144
     @State private var jpeg = 0.85
-    @State private var result: Data?
-    @State private var thumbnail: NSImage?
-    @State private var firstImageBytes: Int?
+    @State private var preview: BookPreview?
     @State private var tileRenderer = TileRenderer()
-    @State private var error: String?
-    @State private var busy = false
-    private var isBusy: Bool { busy || session.companion?.editor?.preparing == true }
     @State private var status = ""
     @State private var confirmClose = false
     @State private var saved = [Int: [BookPage]]()
     private var unsaved: Bool {
         (0..<2).contains { side in
             let pages = book.arrangement.documents[side]
-            return !pages.isEmpty && pages != session.initial.arrangement.documents[side]
+            return !pages.isEmpty && pages != session.initial.documents[side]
                 && saved[side] != pages
         }
     }
     @Environment(\.dismiss) private var dismiss
-
-    init(session: BookSession) {
-        self.session = session
-        _book = State(initialValue: session.initial)
-    }
 
     private var indices: IndexSet? {
         if range.isEmpty { return IndexSet(book.pages.indices) }
@@ -73,17 +252,29 @@ struct BookPanel: View {
             HStack {
                 Text("Organize & Export").font(.title2.bold())
                 Spacer()
-                Button("Undo") { book.step(back: true) }.disabled(!book.canUndo).keyboardShortcut("z")
-                Button("Redo") { book.step(back: false) }.disabled(!book.canRedo).keyboardShortcut(
-                    "z", modifiers: [.command, .shift])
-                Button("Done") { if unsaved { confirmClose = true } else { dismiss() } }.keyboardShortcut(
-                    .cancelAction)
+                if let progress = session.progress {
+                    ProgressView().controlSize(.small)
+                    Text(progress).accessibilityAddTraits(.updatesFrequently)
+                    Button("Cancel") {
+                        session.cancel()
+                        if session.loading { dismiss() }
+                    }.keyboardShortcut(.cancelAction)
+                } else {
+                    Button("Undo") { session.book.step(back: true) }
+                        .disabled(!book.canUndo).keyboardShortcut("z")
+                    Button("Redo") { session.book.step(back: false) }
+                        .disabled(!book.canRedo).keyboardShortcut("z", modifiers: [.command, .shift])
+                    Button("Done") { if unsaved { confirmClose = true } else { dismiss() } }
+                        .keyboardShortcut(.cancelAction)
+                }
             }
             Divider()
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
                     inputs
-                    if book.pages.isEmpty {
+                    if session.loading {
+                        Spacer()
+                    } else if book.pages.isEmpty {
                         ContentUnavailableView(
                             "Add PDFs or images", systemImage: "doc.badge.plus",
                             description: Text("Arrange the pages in the order you want."))
@@ -97,11 +288,12 @@ struct BookPanel: View {
                 }.frame(maxWidth: .infinity)
                 Divider()
                 output.frame(width: 265)
-            }
+            }.disabled(session.busy || session.loading)
         }
         .padding(18).frame(width: 900, height: 655)
-        .disabled(isBusy).interactiveDismissDisabled(isBusy || unsaved)
-        .onDisappear { session.companion?.editor?.cancelPreparation() }
+        .interactiveDismissDisabled(session.busy || unsaved)
+        .onAppear { session.load() }
+        .onDisappear { session.close() }
         .confirmationDialog("Close without saving all page changes?", isPresented: $confirmClose) {
             Button("Discard Page Changes", role: .destructive) { dismiss() }
             Button("Keep Editing", role: .cancel) {}
@@ -122,17 +314,18 @@ struct BookPanel: View {
         .onChange(of: confirmation) { invalidate() }
         .onChange(of: format) { invalidate() }
         .alert(
-            "Organize & Export", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
+            "Organize & Export",
+            isPresented: Binding(get: { session.error != nil }, set: { if !$0 { session.error = nil } })
         ) {
-            Button("OK") {}
+            Button("OK") { if session.loading { dismiss() } }
         } message: {
-            Text(error ?? "")
+            Text(session.error ?? "")
         }
     }
 
     private var inputs: some View {
         HStack {
-            Picker("Document", selection: $book.side) {
+            Picker("Document", selection: $session.book.side) {
                 ForEach(0..<2, id: \.self) { i in
                     Text("\(i == 0 ? "A" : "B") · \(book.arrangement.documents[i].count)").tag(i)
                 }
@@ -140,16 +333,12 @@ struct BookPanel: View {
             Button("Add PDFs or Images…", action: importFiles)
             Button("Blank") {
                 perform {
-                    try book.insertBlank(after: selected)
+                    try session.book.insertBlank(after: selected)
                     selected = min(selected + 1, book.pages.count - 1)
                 }
             }
-            if let other = session.companion, other.editor != nil {
-                Button("Add Other Pane") {
-                    other.editor?.prepareForOrganizer(onFailure: { error = $0.localizedDescription }) {
-                        perform { try book.append(other) }
-                    }
-                }
+            if let other = session.companion, other.view.document != nil, other.editor != nil {
+                Button("Add Other Pane", action: session.addCompanion)
             }
         }
     }
@@ -172,7 +361,7 @@ struct BookPanel: View {
                     }.buttonStyle(.plain)
                         .draggable(page.id.uuidString)
                         .dropDestination(for: String.self) { ids, _ in
-                            guard let first = ids.first,
+                            guard !session.busy, let first = ids.first,
                                 let from = book.pages.firstIndex(where: { $0.id.uuidString == first })
                             else { return false }
                             move(from, to: index)
@@ -198,11 +387,11 @@ struct BookPanel: View {
                     var copy = item
                     copy.id = UUID()
                     perform {
-                        try book.change { $0.insert(copy, at: selected + 1) }
+                        try session.book.change { $0.insert(copy, at: selected + 1) }
                         selected += 1
                     }
                 }
-                Button("Delete", role: .destructive) { perform { try book.change { $0.remove(at: selected) } } }
+                Button("Delete", role: .destructive) { perform { try session.book.change { $0.remove(at: selected) } } }
                     .disabled(book.pages.count < 2)
             }.controlSize(.small)
             HStack {
@@ -215,7 +404,7 @@ struct BookPanel: View {
                     text: Binding(
                         get: { item.bookmark },
                         set: { value in
-                            book.rename(item.id, to: value)
+                            session.book.rename(item.id, to: value)
                         }))
             }
             HStack {
@@ -257,28 +446,25 @@ struct BookPanel: View {
                 Text("One unencrypted image per page.").font(.caption)
             }
             Spacer()
-            if let thumbnail {
-                Image(nsImage: thumbnail).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 175)
-            }
-            if let result {
-                let label = firstImageBytes == nil ? "PDF" : "First " + format
+            if let preview {
+                Image(decorative: preview.thumbnail, scale: 2).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 175)
+                let label = preview.firstImageBytes == nil ? "PDF" : "First " + format
                 Text(
                     label + " · "
                         + ByteCountFormatter.string(
-                            fromByteCount: Int64(firstImageBytes ?? result.count), countStyle: .file))
+                            fromByteCount: Int64(preview.firstImageBytes ?? preview.bytes.count), countStyle: .file))
             }
             if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if isBusy { ProgressView().controlSize(.small) }
             Button("Prepare Preview", action: prepare).disabled(indices?.isEmpty != false)
             Button(format == "PDF" ? "Save New PDF…" : "Export Images…", action: save)
-                .buttonStyle(.borderedProminent).disabled(result == nil)
+                .buttonStyle(.borderedProminent).disabled(preview == nil)
         }
     }
 
     private func invalidate() {
-        result = nil
-        thumbnail = nil
-        firstImageBytes = nil
+        session.cancel()
+        preview = nil
         status = ""
     }
     private func resetSelection() {
@@ -286,12 +472,12 @@ struct BookPanel: View {
         invalidate()
     }
     private func perform(_ action: () throws -> Void) {
-        do { try action() } catch { self.error = error.localizedDescription }
+        do { try action() } catch { session.error = error.localizedDescription }
     }
     private func move(_ from: Int, to: Int) {
         guard book.pages.indices.contains(from), book.pages.indices.contains(to) else { return }
         perform {
-            try book.change {
+            try session.book.change {
                 let page = $0.remove(at: from)
                 $0.insert(page, at: to)
             }
@@ -300,78 +486,51 @@ struct BookPanel: View {
     }
     private func edit(_ action: (inout BookPage) -> Void) {
         guard book.pages.indices.contains(selected) else { return }
-        perform { try book.change { action(&$0[selected]) } }
+        perform { try session.book.change { action(&$0[selected]) } }
     }
     private func transfer(_ move: Bool) {
         let selection = range.isEmpty ? IndexSet(integer: selected) : indices
         guard let selection else {
-            error = BookError.selection.localizedDescription
+            session.error = BookError.selection.localizedDescription
             return
         }
-        perform { try book.transfer(selection, move: move) }
+        perform { try session.book.transfer(selection, move: move) }
     }
     private func importFiles() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.pdf, .png, .jpeg, .heic, .tiff]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
-        perform {
-            var next = book
-            for url in panel.urls {
-                let access = FileAccess(url)
-                defer { withExtendedLifetime(access) {} }
-                let data =
-                    try url.pathExtension.lowercased() == "pdf" ? Data(contentsOf: url) : PageBook.imagePDF(url)
-                try next.append(data, name: url.lastPathComponent)
-            }
-            book = next
-        }
+        session.importFiles(panel.urls)
     }
+
     private func prepare() {
-        guard let indices else { return }
+        guard !session.busy, let indices else { return }
         invalidate()
         let encrypted = protect && format == "PDF"
         if encrypted && (password.isEmpty || password != confirmation) {
-            error = BookError.password.localizedDescription
+            session.error = BookError.password.localizedDescription
             return
         }
         let secret = encrypted ? password : ""
-        let snapshot = book
         let preset = format == "PDF" ? quality : .original
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                let bytes = try await Task.detached {
-                    try snapshot.render(indices: indices, quality: preset, password: secret)
-                }.value
-                guard let pdf = PDFDocument(data: bytes), !pdf.isLocked || pdf.unlock(withPassword: secret)
-                else { throw BookError.failed }
-                if format == "PDF" {
-                    thumbnail = pdf.page(at: 0)?.thumbnail(of: CGSize(width: 400, height: 400), for: .cropBox)
-                } else {
-                    let resolution = dpi
-                    let quality = format == "JPEG" ? jpeg : nil
-                    let image = try await Task.detached {
-                        try PageBook.raster(bytes, page: 0, dpi: resolution, jpeg: quality)
-                    }.value
-                    thumbnail = NSImage(data: image)
-                    firstImageBytes = image.count
-                }
-                result = bytes
-            } catch { self.error = error.localizedDescription }
-        }
+        let resolution = format == "PDF" ? nil : dpi
+        let compression = format == "JPEG" ? jpeg : nil
+        session.run("Preparing preview…") { book in
+            try BookPreview(
+                book, indices: indices, quality: preset, password: secret, dpi: resolution, jpeg: compression)
+        } apply: { preview = $0 }
     }
+
     private func save() {
-        guard let bytes = result, let indices else { return }
+        guard let preview, let indices else { return }
         let name = "Document-" + (book.side == 0 ? "A" : "B") + book.exportSuffix(for: indices)
         if format == "PDF" {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = name + ".pdf"
             panel.allowedContentTypes = [.pdf]
             guard panel.runModal() == .OK, let url = panel.url else { return }
-            perform {
-                try PDFDestinationWriter.write(to: url, original: session.source) { bytes }
+            session.save(preview.bytes, to: url) {
                 status = "Saved \(url.lastPathComponent)"
                 if indices.count == book.pages.count { saved[book.side] = book.pages }
             }
@@ -385,22 +544,14 @@ struct BookPanel: View {
             let quality = format == "JPEG" ? jpeg : nil
             let resolution = dpi
             let output = folder.appendingPathComponent(name + "-" + UUID().uuidString.prefix(6))
-            busy = true
-            Task {
-                defer { busy = false }
-                do {
-                    try await Task.detached {
-                        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
-                        for (i, page) in indices.enumerated() {
-                            let data = try PageBook.raster(bytes, page: i, dpi: resolution, jpeg: quality)
-                            let file = output.appendingPathComponent(
-                                "Page-\(page+1)." + (quality == nil ? "png" : "jpg"))
-                            try data.write(to: file, options: .withoutOverwriting)
-                        }
-                    }.value
-                    status = "Saved \(indices.count) images."
-                    NSWorkspace.shared.activateFileViewerSelecting([output])
-                } catch { self.error = "Image export stopped. Check the destination for completed pages." }
+            session.run("Exporting \(indices.count) images…") { _ in
+                let access = FileAccess(folder)
+                defer { withExtendedLifetime(access) {} }
+                try BookPreview.writeImages(
+                    preview.bytes, indices: indices, to: output, dpi: resolution, jpeg: quality)
+            } apply: {
+                status = "Saved \(indices.count) images."
+                NSWorkspace.shared.activateFileViewerSelecting([output])
             }
         }
     }

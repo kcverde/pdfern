@@ -192,8 +192,11 @@ final class WorkingCopyTests: XCTestCase {
         let editor = try XCTUnwrap(reader.editor)
         try editor.discard()
         reader.organize()
-        try await waitForPreparation(editor)
-        XCTAssertEqual(reader.book?.initial.pages.count, reader.document.pageCount)
+        let session = try XCTUnwrap(reader.book)
+        session.load()
+        await session.task?.value
+        XCTAssertNil(session.error)
+        XCTAssertEqual(session.book.pages.count, reader.document.pageCount)
     }
 
     func testDiscardAfterTimestampChangeAllowsFill() async throws {
@@ -226,18 +229,16 @@ final class WorkingCopyTests: XCTestCase {
         defer { other.close() }
         let editor = try XCTUnwrap(other.editor)
         try editor.discard()
-        var book = PageBook()
-        editor.prepareForOrganizer(onFailure: { XCTFail($0.localizedDescription) }) {
-            XCTFail("Cancelled preparation appended the other pane")
-        }
-        XCTAssertTrue(editor.preparing)
-        editor.cancelPreparation()
-        XCTAssertFalse(editor.preparing)
-        editor.prepareForOrganizer(onFailure: { XCTFail($0.localizedDescription) }) {
-            do { try book.append(other) } catch { XCTFail(error.localizedDescription) }
-        }
-        try await waitForPreparation(editor)
-        XCTAssertEqual(book.pages.count, other.document.pageCount)
+        let session = try XCTUnwrap(BookSession(companion: other))
+        session.addCompanion()
+        let canceled = try XCTUnwrap(session.task)
+        session.cancel()
+        await canceled.value
+        XCTAssertTrue(session.book.pages.isEmpty)
+        session.addCompanion()
+        await session.task?.value
+        XCTAssertNil(session.error)
+        XCTAssertEqual(session.book.pages.count, other.document.pageCount)
     }
 
     func testDiscardRejectsContentChangeAfterRestore() async throws {
@@ -266,16 +267,20 @@ final class WorkingCopyTests: XCTestCase {
         XCTAssertEqual(saved.0.answers.fields["fullName"], "Saved answer")
         XCTAssertEqual(saved.1, original)
         try editor.discard()
-        var failure: CopyError?
-        editor.prepareForOrganizer(onFailure: { failure = $0 as? CopyError }) {
-            XCTFail("The organizer accepted a changed companion")
-        }
-        try await waitForPreparation(editor)
-        XCTAssertEqual(failure, .changed)
+        let companion = try XCTUnwrap(BookSession(companion: reader))
+        companion.addCompanion()
+        await companion.task?.value
+        XCTAssertEqual(companion.error, CopyError.changed.localizedDescription)
+        XCTAssertTrue(companion.book.pages.isEmpty)
+        XCTAssertNil(editor.message)
+
         reader.organize()
-        try await waitForPreparation(editor, expecting: .changed)
-        XCTAssertNil(reader.book)
-        editor.message = nil
+        let session = try XCTUnwrap(reader.book)
+        session.load()
+        await session.task?.value
+        XCTAssertEqual(session.error, CopyError.changed.localizedDescription)
+        XCTAssertTrue(session.book.pages.isEmpty)
+        reader.book = nil
         editor.toggle()
         try await waitForPreparation(editor, expecting: .changed)
         XCTAssertFalse(editor.showing)

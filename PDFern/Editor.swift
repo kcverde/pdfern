@@ -206,13 +206,10 @@ final class Editor {
     }
 
     // The first edit is lazy. A newer command supersedes a pending one, including a field click.
-    private func deferUntilPrepared(
-        _ action: @escaping @MainActor (Editor) -> Void, onFailure: (@MainActor (Error) -> Void)? = nil
-    ) -> Bool {
+    private func deferUntilPrepared(_ action: @escaping @MainActor (Editor) -> Void) -> Bool {
         guard prepared == nil else { return false }
-        let report = onFailure ?? { [weak self] error in self?.message = error.localizedDescription }
         guard let stamp else {
-            report(CopyError.changed)
+            message = CopyError.changed.localizedDescription
             return true
         }
         cancelPreparation()
@@ -237,7 +234,7 @@ final class Editor {
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.preparation = nil
-                report(error)
+                self?.message = error.localizedDescription
             }
         }
         return true
@@ -1879,16 +1876,8 @@ extension Editor {
         schedule()
     }
 
-    // After discard the view still shows the restored bytes. Verify the live PDF off main
-    // before using it, even when an in-place edit preserved its size and timestamp.
-    func prepareForOrganizer(
-        onFailure: (@MainActor (Error) -> Void)? = nil, _ action: @escaping @MainActor () -> Void
-    ) {
-        if restoredDigest != nil, deferUntilPrepared({ _ in action() }, onFailure: onFailure) { return }
-        action()
-    }
-
-    func pageSource() throws -> (data: Data, suffix: String)? {
+    func pageSource() throws -> PageSource? {
+        guard view.document != nil else { throw CopyError.changed }
         guard !hasRedactions else { throw CopyError.pendingRedactions }
         guard !exporting, pendingMark == nil, draft?.signatures?.isEmpty != false else {
             throw BookError.signed
@@ -1900,15 +1889,13 @@ extension Editor {
             throw BookError.review
         }
         // An untouched template is a page source, even if it has required fields.
+        let version = editVersion
         guard let suffix = hasDraft ? exportSuffix() : "" else { return nil }
+        guard version == editVersion, view.document != nil else { throw CopyError.changed }
         inspector = nil
-        guard restoredDigest == nil || prepared != nil else { throw CopyError.changed }
-        let data = try source ?? Data(contentsOf: url)
-        guard let draft else {
-            guard try SourceStamp(url) == stamp else { throw CopyError.changed }
-            return (data, suffix)
-        }
-        return (try ExportJob(source: data, draft: draft, kind: .editable).render(), suffix)
+        return PageSource(
+            url: url, stamp: stamp, restoredDigest: restoredDigest, bytes: source,
+            draft: draft, suffix: suffix, version: version)
     }
 }
 
