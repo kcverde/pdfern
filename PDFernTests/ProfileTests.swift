@@ -196,6 +196,127 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(reopened.profile(other.id), other)
     }
 
+    func testBulkAcceptanceKeepsApartmentWithStreet() throws {
+        try checkAddress(
+            "42 Cedar Lane, Apt 5, Portland, OR 97205.",
+            street: "42 Cedar Lane, Apt 5", city: "Portland", region: "OR 97205")
+        try checkAddress(
+            "42 Cedar Lane, Suite 12B, Portland, OR 97205-1234.",
+            street: "42 Cedar Lane, Suite 12B", city: "Portland", region: "OR 97205-1234")
+        try checkAddress(
+            "42 Cedar Lane, Portland, OR 97205.",
+            street: "42 Cedar Lane", city: "Portland", region: "OR 97205")
+        try checkAddress(
+            "42 Cedar Ln., Apt. 5, St. Louis, MO 63101.", followedBy: " I work downtown.",
+            street: "42 Cedar Ln., Apt. 5", city: "St. Louis", region: "MO 63101")
+        try checkAddress(
+            "42 St. Charles Blvd, Apt 5, Portland, OR 97205.",
+            street: "42 St. Charles Blvd, Apt 5", city: "Portland", region: "OR 97205")
+        try checkAddress(
+            "42 St. Charles Blvd Apt. 5, Portland, OR 97205.",
+            street: "42 St. Charles Blvd Apt. 5", city: "Portland", region: "OR 97205")
+        try checkAddress(
+            "42 St. Charles Blvd Apt. 5.",
+            street: "42 St. Charles Blvd Apt. 5", city: nil, region: nil)
+        try checkAddress(
+            "42 Cedar Lane, Portland, OR 97205", followedBy: ", USA.",
+            street: "42 Cedar Lane", city: "Portland", region: "OR 97205")
+    }
+
+    func testAddressStopsBeforeOtherPersonalDetails() throws {
+        try checkAddress(
+            "42 Cedar Lane, Apt 5.", followedBy: " My email is maya@example.org.",
+            street: "42 Cedar Lane, Apt 5", city: nil, region: nil, review: true)
+        try checkAddress(
+            "42 Cedar Lane, Apt 5", followedBy: "; phone: 12345678",
+            street: "42 Cedar Lane, Apt 5", city: nil, region: nil, review: true)
+        try checkAddress(
+            "42 Cedar Lane, Apt 5, Portland.", followedBy: " I work in Boise, ID 83702.",
+            street: "42 Cedar Lane, Apt 5", city: "Portland", region: nil, review: true)
+        try checkAddress(
+            "42 Cedar St.", followedBy: " Office is at 18 Oak Rd, Boise, ID 83702.",
+            street: "42 Cedar St", city: nil, region: nil)
+        try checkAddress(
+            "42 Cedar St.", followedBy: " Born April 18, 1991.",
+            street: "42 Cedar St", city: nil, region: nil)
+    }
+
+    func testAddressKeepsUncertainUnitLabelsForReview() throws {
+        for unit in ["Bldg. 5", "Rm. 5", "Fl. 3", "No. 5"] {
+            try checkAddress(
+                "42 Cedar Lane, \(unit), Portland, OR 97205.",
+                street: "42 Cedar Lane, \(unit)", city: "Portland", region: "OR 97205", review: true)
+        }
+        for unit in ["PH", "Wing B", "Loft B", "Rear", "Studio B", "A."] {
+            try checkAddress(
+                "42 Cedar Lane, \(unit), OR 97205.",
+                street: "42 Cedar Lane, \(unit)", city: nil, region: "OR 97205", review: true)
+        }
+    }
+
+    func testBulkAcceptanceSkipsUncertainAddressSplits() throws {
+        try checkAddress(
+            "42 Cedar Lane, Apt 5,, Portland, OR 97205.",
+            street: "42 Cedar Lane, Apt 5", city: "Portland", region: "OR 97205", review: true)
+        try checkAddress(
+            "42 Cedar Lane, North Wing, Suite 3, Portland, OR 97205.",
+            street: "42 Cedar Lane, North Wing, Suite 3", city: "Portland", region: "OR 97205", review: true)
+        try checkAddress(
+            "42 Cedar Lane, Suite North, OR 97205.",
+            street: "42 Cedar Lane, Suite North", city: nil, region: "OR 97205", review: true)
+        try checkAddress(
+            "42 Cedar Lane, Apt 5, Portland, OR.",
+            street: "42 Cedar Lane, Apt 5", city: "Portland", region: nil, review: true)
+        try checkAddress(
+            "42 Cedar Lane, Apt 5, Portland.",
+            street: "42 Cedar Lane, Apt 5", city: "Portland", region: nil, review: true)
+        try checkAddress(
+            "42 Cedar Lane, Apt 5.",
+            street: "42 Cedar Lane, Apt 5", city: nil, region: nil, review: true)
+        try checkAddress(
+            "Garden Lane 8, 456, 12345 Sampleton.",
+            street: "Garden Lane 8, 456", city: "Sampleton", region: nil, review: true)
+        try checkAddress(
+            "42 Cedar Lane, Portland, Oregon.",
+            street: "42 Cedar Lane", city: "Portland", region: nil, review: true)
+        try checkAddress(
+            "42 Cedar Lane, Madrid, Spain.",
+            street: "42 Cedar Lane", city: "Madrid", region: nil, review: true)
+    }
+
+    private func checkAddress(
+        _ address: String, followedBy suffix: String = "", street: String, city: String?, region: String?,
+        review: Bool = false
+    ) throws {
+        let note = "I live at " + address + suffix
+        let facts = LocalFacts.extract(note, source: "Notes")
+        XCTAssertEqual(facts[.street]?.map(\.value), [street], address)
+        XCTAssertEqual(facts[.city]?.map(\.value), city.map { [$0] }, address)
+        XCTAssertEqual(facts[.region]?.first(where: { !$0.uncertain })?.value, region, address)
+        for fact in (facts[.street] ?? []) + (facts[.city] ?? []) {
+            XCTAssertEqual(fact.uncertain, review, address)
+            XCTAssertEqual(fact.excerpt, address.contains(",") ? address : "live at \(street)")
+        }
+
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya", notes: note), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: profile, referenceIDs: [])
+        let items = try XCTUnwrap(editor.review?.items)
+        XCTAssertEqual(items.first { $0.id == "street" }?.state, review ? .conflict : .ready, address)
+        let cityState: ReviewItem.State = city == nil ? .missing : (review ? .conflict : .ready)
+        XCTAssertEqual(items.first { $0.id == "city" }?.state, cityState, address)
+        try editor.acceptReady()
+        let fields = try XCTUnwrap(editor.draft?.answers.fields)
+        XCTAssertEqual(fields["street"], review ? nil : street, address)
+        XCTAssertEqual(fields["city"], review ? nil : city, address)
+        XCTAssertEqual(fields["stateZip"], region, address)
+        try editor.discard()
+    }
+
     func testCombinedRegionRequiresReviewAndUniqueComponents() throws {
         let profile = Profile(name: "Maya", notes: "State: OR")
         let facts = LocalFacts.collect(profile, references: [], session: [], note: "ZIP: 97205")
