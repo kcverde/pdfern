@@ -4,7 +4,7 @@ import Foundation
 
 enum CopyError: LocalizedError {
     case pendingRedactions, changed, protected, unavailable, incompatible, invalidOutput, destination, overflow,
-        staleProfile, draftConflict, draftBusy,
+        staleProfile, staleLearning, draftConflict, draftBusy,
         invalidMark, noFields, incomplete
 
     var errorDescription: String? {
@@ -12,6 +12,7 @@ enum CopyError: LocalizedError {
         case .pendingRedactions: "Open Redact to review or remove pending regions first."
         case .incomplete: "Resolve pending answers, required fields and overflow before signing."
         case .staleProfile: "The profile changed. Choose it again to refresh the suggestions."
+        case .staleLearning: "The answers or profile changed. Review the profile updates again before appending facts."
         case .draftBusy: "Another working copy operation is still in progress. Try again in a moment."
         case .draftConflict:
             """

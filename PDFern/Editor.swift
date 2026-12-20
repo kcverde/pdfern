@@ -1473,32 +1473,57 @@ extension Editor {
         return alert.runModal() == .alertSecondButtonReturn ? " - DRAFT" : nil
     }
 
-    var learningItems: [ReviewItem] {
-        guard let review, let answers = draft?.answers, review.pending.isEmpty, reviewIsCurrent else {
-            return []
-        }
-        return review.items.filter { item in
+    // Transient consent belongs to the displayed value and cannot travel with undo history.
+    struct LearningApproval: Hashable {
+        let profileID: UUID
+        let profileRevision: UUID
+        let editToken: UUID
+        let editVersion: UUID
+        let fieldID: String
+        let value: String
+    }
+
+    struct LearningItem: Identifiable {
+        let field: ReviewItem
+        let approval: LearningApproval
+        var id: String { field.id }
+    }
+
+    var learningItems: [LearningItem] {
+        guard let review, let answers = draft?.answers, review.pending.isEmpty,
+            let profile = vault.profile(review.profileID), profile.revision == review.revision
+        else { return [] }
+        return review.items.compactMap { item in
             guard item.confirmed, !item.fromTemporary, item.attribute != nil, item.manual || item.chosen != nil
-            else { return false }
+            else { return nil }
             let value = item.value(in: answers)
-            return !value.isEmpty
-                && !item.candidates.contains {
+            guard !value.isEmpty,
+                !item.candidates.contains(where: {
                     $0.value == value && ($0.temporary || $0.source.hasPrefix("Profile notes"))
-                }
+                })
+            else { return nil }
+            let approval = LearningApproval(
+                profileID: profile.id, profileRevision: profile.revision, editToken: profile.editToken,
+                editVersion: editVersion, fieldID: item.id, value: value)
+            return LearningItem(field: item, approval: approval)
         }
     }
 
-    func learn(_ ids: Set<String>) throws {
-        guard let review, let answers = draft?.answers, var profile = vault.profile(review.profileID),
-            reviewIsCurrent
-        else { throw CopyError.staleProfile }
-        let chosen = learningItems.filter { ids.contains($0.id) }
-        guard !chosen.isEmpty else { return }
+    func learn(_ approved: Set<LearningApproval>) throws {
+        guard !approved.isEmpty else { return }
+        let chosen = learningItems.filter { approved.contains($0.approval) }
+        guard chosen.count == approved.count, Set(chosen.map(\.approval)) == approved,
+            let review, var profile = vault.profile(review.profileID)
+        else { throw CopyError.staleLearning }
         for item in chosen {
             if !profile.notes.isEmpty && profile.notes.last?.isNewline != true { profile.notes += "\n" }
-            profile.notes += "\(item.label): \(item.value(in: answers))"
+            profile.notes += "\(item.field.label): \(item.approval.value)"
         }
-        try vault.save(profile)
+        do {
+            try vault.save(profile)
+        } catch CopyError.staleProfile {
+            throw CopyError.staleLearning
+        }
         learningConfirmation = "Appended \(chosen.count) \(chosen.count == 1 ? "fact" : "facts") to \(profile.name)."
         inspector = .review
     }

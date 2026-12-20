@@ -83,10 +83,117 @@ final class ProfileTests: XCTestCase {
             }
             try editor.resolve("plate", .manual("ABC 123"))
             try editor.resolve("city", .manual("Portland"))
-            try editor.learn(["plate"])
+            let plate = try XCTUnwrap(editor.learningItems.first { $0.id == "plate" })
+            try editor.learn([plate.approval])
             XCTAssertEqual(vault.profile(profile.id)?.notes, prefix + "License plate: ABC 123")
             XCTAssertEqual(editor.learningConfirmation, "Appended 1 fact to Maya.")
         }
+    }
+
+    private func prepareLearning(_ editor: Editor, profile: Profile) throws {
+        try editor.propose(profile: profile, referenceIDs: [])
+        for item in try XCTUnwrap(editor.review?.pending) {
+            try editor.resolve(item.id, .skip)
+        }
+        try editor.resolve("city", .manual("Portland"))
+        editor.inspector = .learn
+    }
+
+    func testLearningRejectsSelectionAfterUndo() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try prepareLearning(editor, profile: profile)
+        try editor.resolve("city", .manual("Madrid"))
+        let approved = try XCTUnwrap(editor.learningItems.first { $0.id == "city" }?.approval)
+        XCTAssertEqual(approved.value, "Madrid")
+
+        editor.undo()
+        let portland = try XCTUnwrap(editor.learningItems.first { $0.id == "city" }?.approval)
+        XCTAssertEqual(portland.value, "Portland")
+        XCTAssertThrowsError(try editor.learn([approved])) { error in
+            XCTAssertEqual(error as? CopyError, .staleLearning)
+            XCTAssertTrue(error.localizedDescription.contains("Review"))
+        }
+        XCTAssertEqual(vault.profile(profile.id)?.notes, "")
+
+        editor.undo(redo: true)
+        XCTAssertEqual(editor.draft?.answers.fields["city"], "Madrid")
+        XCTAssertThrowsError(try editor.learn([portland]))
+        XCTAssertThrowsError(try editor.learn([approved]))
+        XCTAssertNil(editor.learningConfirmation)
+        XCTAssertEqual(vault.profile(profile.id)?.notes, "")
+        try editor.learn(Set(editor.learningItems.map(\.approval)))
+        XCTAssertEqual(vault.profile(profile.id)?.notes, "City: Madrid")
+    }
+
+    func testLearningRejectsEntireSelectionIfOneValueChanged() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try prepareLearning(editor, profile: profile)
+        try editor.resolve("plate", .manual("ABC 123"))
+        let all = Set(editor.learningItems.map(\.approval))
+        XCTAssertEqual(all.count, 2)
+        let city = try XCTUnwrap(all.first { $0.fieldID == "city" })
+        try editor.resolve("city", .manual("Madrid"))
+        let plate = try XCTUnwrap(editor.learningItems.first { $0.id == "plate" }?.approval)
+        XCTAssertThrowsError(try editor.learn(all))
+        XCTAssertThrowsError(try editor.learn([city, plate]))
+        let wrongValue = Editor.LearningApproval(
+            profileID: profile.id, profileRevision: profile.revision, editToken: profile.editToken,
+            editVersion: editor.editVersion, fieldID: city.fieldID, value: city.value)
+        XCTAssertThrowsError(try editor.learn([wrongValue, plate]))
+        XCTAssertEqual(vault.profile(profile.id), profile)
+        try editor.learn([plate])
+        XCTAssertEqual(vault.profile(profile.id)?.notes, "License plate: ABC 123")
+    }
+
+    func testLearningRequiresReselectionAfterProfileSwitchOrSave() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(Profile(name: "Maya"), creating: true)
+        var other = try vault.save(Profile(name: "Other"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try prepareLearning(editor, profile: profile)
+        let first = try XCTUnwrap(editor.learningItems.first?.approval)
+        try editor.propose(profile: other, referenceIDs: [])
+        let second = try XCTUnwrap(editor.learningItems.first?.approval)
+        XCTAssertEqual(first.value, second.value)
+        XCTAssertThrowsError(try editor.learn([first]))
+        XCTAssertEqual(vault.profile(profile.id)?.notes, "")
+        XCTAssertEqual(vault.profile(other.id)?.notes, "")
+
+        other = try vault.save(other)
+        XCTAssertTrue(editor.reviewIsCurrent)
+        XCTAssertThrowsError(try editor.learn([second]))
+        XCTAssertEqual(vault.profile(other.id), other)
+        let renewed = try XCTUnwrap(editor.learningItems.first?.approval)
+        other.notes = "Saved elsewhere"
+        other = try vault.save(other)
+        XCTAssertFalse(editor.reviewIsCurrent)
+        XCTAssertThrowsError(try editor.learn([renewed]))
+        try editor.refreshAutofill()
+        XCTAssertThrowsError(try editor.learn([renewed]))
+        XCTAssertEqual(vault.profile(other.id), other)
+
+        let current = try XCTUnwrap(editor.learningItems.first?.approval)
+        other.notes = "Saved by a second vault"
+        other = try makeVault().save(other)
+        XCTAssertThrowsError(try editor.learn([current])) { error in
+            XCTAssertEqual(error as? CopyError, .staleLearning)
+        }
+        let reopened = makeVault()
+        try reopened.load()
+        XCTAssertEqual(reopened.profile(other.id), other)
     }
 
     func testCombinedRegionRequiresReviewAndUniqueComponents() throws {
@@ -230,7 +337,7 @@ final class ProfileTests: XCTestCase {
         }
         try restored.resolve("plate", .manual("ABC 123"))
         XCTAssertEqual(restored.learningItems.map(\.id), ["plate"])
-        try restored.learn(["plate"])
+        try restored.learn([XCTUnwrap(restored.learningItems.first?.approval)])
         XCTAssertTrue(vault.profile(profile.id)?.notes.hasSuffix("License plate: ABC 123") == true)
         try restored.resolve("plate", .manual("DEF 234"))
         XCTAssertNil(restored.draft?.signatures?.first)
@@ -688,7 +795,10 @@ final class ProfileTests: XCTestCase {
         XCTAssertNil(encoded.range(of: Data("My plate is".utf8)))
         try restored.resolve("plate", .manual("ABC 123"))
         XCTAssertTrue(restored.learningItems.isEmpty)
-        try restored.learn(["plate"])
+        let excluded = Editor.LearningApproval(
+            profileID: profile.id, profileRevision: profile.revision, editToken: profile.editToken,
+            editVersion: restored.editVersion, fieldID: "plate", value: "ABC 123")
+        XCTAssertThrowsError(try restored.learn([excluded]))
         XCTAssertEqual(restored.vault.profile(profile.id)?.notes, notes)
     }
 

@@ -591,34 +591,36 @@ private struct AnswerRow: View {
 
 private struct ProfileUpdates: View {
     @Bindable var editor: Editor
-    @State private var approved = Set<String>()
+    @State private var approved = Set<Editor.LearningApproval>()
     var body: some View {
+        let items = editor.learningItems
+        let available = Set(items.map(\.approval))
         VStack(alignment: .leading, spacing: 12) {
             Text(
                 "Append only the checked facts to \(editor.review?.name ?? "this profile"). Existing notes stay unchanged. Unchecked updates will be skipped."
             )
-            let ids = Set(editor.learningItems.map(\.id))
-            if ids.count > 1 {
-                let all = ids.isSubset(of: approved)
-                Button(all ? "Deselect All" : "Select All") { approved = all ? [] : ids }
+            if available.isEmpty {
+                Text(CopyError.staleLearning.localizedDescription)
+            } else if available.count > 1 {
+                let all = available == approved
+                Button(all ? "Deselect All" : "Select All") { approved = all ? [] : available }
             }
             ScrollView {
-                ForEach(editor.learningItems) { item in
+                ForEach(items) { update in
+                    let item = update.field
                     VStack(alignment: .leading) {
                         Toggle(
                             item.label,
                             isOn: Binding(
-                                get: { approved.contains(item.id) },
+                                get: { approved.contains(update.approval) },
                                 set: { yes in
-                                    if yes { approved.insert(item.id) } else { approved.remove(item.id) }
+                                    if yes { approved.insert(update.approval) } else { approved.remove(update.approval) }
                                 }))
                         let old = item.candidates.filter { !$0.temporary && $0.id != item.chosen }
                             .map { "\($0.value) (\($0.source))" }
                         Text("Previous · " + (old.isEmpty ? "No entry" : old.joined(separator: ", ")))
                             .foregroundStyle(.secondary)
-                        if let answers = editor.draft?.answers {
-                            Text("New · " + item.value(in: answers)).fontWeight(.medium)
-                        }
+                        Text("New · " + update.approval.value).fontWeight(.medium)
                         Text(
                             "From page \(item.page+1) · "
                                 + (item.candidates.first { $0.id == item.chosen }?.source ?? "Manual entry")
@@ -628,10 +630,14 @@ private struct ProfileUpdates: View {
                 }
             }
             Button("Append Selected Facts") {
-                do { try editor.learn(approved) } catch { editor.message = error.localizedDescription }
-            }.buttonStyle(.borderedProminent).disabled(approved.isEmpty)
+                do { try editor.learn(approved) } catch {
+                    if error as? CopyError == .staleLearning { approved.removeAll() }
+                    editor.message = error.localizedDescription
+                }
+            }.buttonStyle(.borderedProminent).disabled(approved.isEmpty || !approved.isSubset(of: available))
             Button("Skip") { editor.inspector = .review }
         }.padding(16)
+        .onChange(of: available) { approved.removeAll() }
     }
 }
 
