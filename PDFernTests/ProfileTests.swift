@@ -1598,21 +1598,24 @@ final class ProfileTests: XCTestCase {
         try XCTUnwrap(form.dataRepresentation()).write(to: url)
 
         let vault = makeVault()
-        let p1 = try vault.save(
-            Profile(name: "Maya", notes: "Full name: Maya Chen\nCity: Seattle\nStreet address: 42 Cedar Lane", references: [old]),
+        let maya = try vault.save(
+            Profile(name: "Maya", notes: "Full name: Maya Chen\nCity: Seattle\nStreet address: 42 Cedar Lane",
+                    references: [old]),
             creating: true)
-        let p2 = try vault.save(Profile(name: "Elena", notes: "Full name: Elena Vega\nCity: Portland"), creating: true)
+        let elena = try vault.save(Profile(name: "Elena", notes: "Full name: Elena Vega\nCity: Portland"), creating: true)
         let reader = try open(url, vault: vault)
         defer { reader.close() }
         let editor = try XCTUnwrap(reader.editor)
-        let widgets = try [(0, "fullName"), (1, "fullName"), (0, "plate"), (0, "street"), (1, "city")].map { page, name in
+        func widget(_ page: Int, _ name: String) throws -> PDFAnnotation {
             try XCTUnwrap(reader.document.page(at: page)?.annotations.first { $0.fieldName == name })
         }
-        let (name0, name1, plate, street, city) = (widgets[0], widgets[1], widgets[2], widgets[3], widgets[4])
+        let name0 = try widget(0, "fullName"), name1 = try widget(1, "fullName")
+        let plate = try widget(0, "plate"), street = try widget(0, "street"), city = try widget(1, "city")
+        let widgets = [name0, name1, plate, street, city]
         let originals = try widgets.map { try XCTUnwrap($0.fontColor) }
         XCTAssertNotEqual(originals[0], originals[1])
 
-        try editor.propose(profile: p1, referenceIDs: [old.id])
+        try editor.propose(profile: maya, referenceIDs: [old.id])
         XCTAssertEqual([name0, name1, city].map(\.widgetStringValue), ["Maya Chen", "Maya Chen", "Seattle"])
         XCTAssertNotEqual(name0.fontColor, originals[0])
         XCTAssertNotEqual(name1.fontColor, originals[1])
@@ -1623,12 +1626,15 @@ final class ProfileTests: XCTestCase {
         editor.select(.field("plate"))
         editor.update("ABC-123")
         editor.finish()
-        XCTAssertEqual([plate.widgetStringValue, plate.fontColor, city.fontColor] as [AnyHashable?], ["ABC-123", originals[2], sentinel])
+        XCTAssertEqual(plate.widgetStringValue, "ABC-123")
+        XCTAssertEqual(plate.fontColor, originals[2])
+        XCTAssertEqual(city.fontColor, sentinel)
 
-        try editor.propose(profile: p2, referenceIDs: [])
+        try editor.propose(profile: elena, referenceIDs: [])
         XCTAssertEqual([name0, name1, city].map(\.widgetStringValue), ["Elena Vega", "Elena Vega", "Portland"])
         XCTAssertEqual(city.fontColor, sentinel)
-        try editor.resolve("city", .source(try XCTUnwrap(editor.review?.items.first { $0.id == "city" }?.candidates.first?.id)))
+        let candidate = try XCTUnwrap(editor.review?.items.first { $0.id == "city" }?.candidates.first)
+        try editor.resolve("city", .source(candidate.id))
         XCTAssertEqual(city.fontColor, originals[4])
 
         try editor.discard()
