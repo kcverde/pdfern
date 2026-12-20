@@ -112,7 +112,9 @@ If another copy of PDFern saves or discards the same draft, **Save conflict** me
 4. Choose **Save Blank Template**. Open a second copy of the same blank scan, press ⌘2 and select **Fields → Preview Template**. Check the orange outlines and choose **Apply Template**. Only matching page layouts are eligible. No answers travel with the template.
 5. Choose **Save As… → Searchable PDF** when recognition finishes. If pages are still pending, press ⌘2 to finish recognition and choose **Save Searchable PDF…** from the panel. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
 
-Removing a scanned field also removes its accepted Autofill answer. Applying a template does the same for the fields it replaces. Text you entered or corrected manually stays on the page. Undo restores the previous layout and answers together.
+Changing a scanned field’s role or moving it under a different caption clears its old suggestions and automatic answer. Run Autofill again to get fresh suggestions. If you entered an answer manually, clear it before changing the field’s meaning.
+
+Removing a scanned field also removes its accepted Autofill answer. Applying a template does the same for the fields it replaces. Confirm or clear unfinished edits first. Confirmed manual text stays on the page. Undo restores the previous layout and answers together.
 
 If you removed fields in an older version, check the page before reusing the draft for another person. Earlier versions could leave answers behind as ordinary text. Click any unwanted text in **Fill** and choose **Remove**.
 

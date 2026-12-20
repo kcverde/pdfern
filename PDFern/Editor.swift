@@ -437,7 +437,7 @@ final class Editor {
     }
 
     func changeLayout(_ fields: [BlankField], on index: Int) {
-        guard let scan = scans?.pages[index], let stamp, let prepared else { return }
+        guard let scan = scans?.pages[index], stamp != nil, prepared != nil else { return }
         addingField = false
         let old = blanks(index)
         guard
@@ -451,7 +451,6 @@ final class Editor {
             message = "Keep fields on the page and clear of native form fields."
             return
         }
-        finish()
         // Removing the guide would detach the unfinished edit as ordinary printable text.
         if review?.items.contains(where: { item in
             item.unfinished && item.page == index && item.overlay != nil
@@ -460,25 +459,48 @@ final class Editor {
             message = "Finish or clear the pending edit before removing its field."
             return
         }
-        var current = draft ?? Draft(stamp: stamp, digest: prepared.digest)
-        var next = current.answers
-        var layouts = next.layouts ?? [:]
-        layouts[index] = fields
-        next.layouts = layouts
-        if var review = next.review {
-            review.items.removeAll { item in
-                item.page == index && item.overlay != nil && !fields.contains { $0.id == item.overlay }
+        var fields = fields
+        var changedMeaning = Set<UUID>()
+        for i in fields.indices {
+            let field = fields[i]
+            guard let prior = old.first(where: { $0.id == field.id }), prior != field else { continue }
+            let bounds = scan.pageRect(field.unit)
+            if field.unit != prior.unit, draft?.answers.overlays.contains(where: {
+                $0.page == index && $0.id != field.id && $0.bounds.intersects(bounds)
+            }) == true {
+                message = "Keep fields clear of other answers."
+                return
             }
-            for i in review.items.indices where review.items[i].page == index {
-                if let replacement = fields.first(where: { $0.id == review.items[i].overlay }) {
-                    review.items[i].bounds = scan.pageRect(replacement.unit)
+            let before = scan.caption(above: prior)
+            let after = scan.caption(above: field)
+            // Follow a new caption only if the old role was inferred. Keep explicit corrections.
+            if field.role == prior.role, before != after, let after,
+                prior.role == .inferred(from: before?.text ?? "")
+            {
+                fields[i].role = .inferred(from: after.text)
+            }
+            if prior.role != fields[i].role || before != after
+                || scan.requestsToday(prior) != scan.requestsToday(fields[i])
+            {
+                if draft?.answers.overlays.contains(where: { $0.id == field.id && $0.page == index }) == true,
+                    !hasAutofillAnswer(prior, on: index)
+                {
+                    message = "Clear the manual answer before changing the field’s role or caption."
+                    return
                 }
+                changedMeaning.insert(field.id)
             }
-            next.review = review
         }
+        // Layout edits end text entry without accepting a pending review answer.
+        endEditing()
+        var next = draft?.answers ?? Answers()
+        if next.layouts == nil { next.layouts = [:] }
+        next.layouts?[index] = fields
         for field in old {
             if let i = next.overlays.firstIndex(where: { $0.id == field.id && $0.page == index }) {
-                if let replacement = fields.first(where: { $0.id == field.id }) {
+                if !changedMeaning.contains(field.id),
+                    let replacement = fields.first(where: { $0.id == field.id })
+                {
                     next.overlays[i].bounds = scan.pageRect(replacement.unit)
                 } else if hasAutofillAnswer(field, on: index) {
                     // Use the original review before the guide and its provenance disappear together.
@@ -489,13 +511,32 @@ final class Editor {
                 }
             }
         }
-        guard next != current.answers else { return }
-        current.undo = Array((current.undo + [current.answers]).suffix(100))
-        current.redo.removeAll()
-        current.answers = next
-        draft = current
-        refresh()
-        schedule()
+        if var review = next.review {
+            review.items.removeAll { item in
+                item.page == index && item.overlay != nil && !fields.contains { $0.id == item.overlay }
+            }
+            for (offset, field) in fields.enumerated() {
+                guard let prior = old.first(where: { $0.id == field.id }), prior != field else { continue }
+                let row = review.items.firstIndex { $0.page == index && $0.overlay == field.id }
+                if let row, !changedMeaning.contains(field.id) {
+                    review.items[row].bounds = scan.pageRect(field.unit)
+                } else if let fresh = Self.scanTarget(
+                    field, scan: scan, page: index, offset: offset, overlays: next.overlays)
+                {
+                    // A previously protected location may have had no review row.
+                    if let row {
+                        review.items[row] = fresh
+                    } else {
+                        review.items.append(fresh)
+                    }
+                } else if let row {
+                    review.items.remove(at: row)
+                }
+            }
+            Self.markRepeatedFields(in: &review.items)
+            next.review = review
+        }
+        commit(next)
     }
 
     func saveTemplate(_ index: Int) {
@@ -835,6 +876,10 @@ final class Editor {
             refresh()
             schedule()
         }
+        endEditing()
+    }
+
+    private func endEditing() {
         addingField = false
         clearIndicator()
         baseline = nil
@@ -1210,6 +1255,36 @@ extension Editor {
         return items
     }
 
+    // A layout edit can make a native field ambiguous too. Only a fresh match may
+    // relax reviewOnly, which can also reflect contextual evidence or inferred labels.
+    private static func markRepeatedFields(in items: inout [ReviewItem]) {
+        let counts = Dictionary(grouping: items.compactMap(\.attribute), by: { $0 })
+        for i in items.indices {
+            guard let key = items[i].attribute else { continue }
+            let repeated = (counts[key]?.count ?? 0) > 1
+            items[i].repeated = repeated
+            if repeated { items[i].reviewOnly = true }
+        }
+    }
+
+    private static func scanTarget(
+        _ blank: BlankField, scan: ScanPage, page: Int, offset: Int, overlays: [OverlayText]
+    ) -> ReviewItem? {
+        let bounds = scan.pageRect(blank.unit)
+        guard !overlays.contains(where: {
+            $0.id != blank.id && $0.page == page && $0.bounds.intersects(bounds)
+        }) else { return nil }
+        let label = scan.label(above: blank) ?? ""
+        guard !Self.excluded(label), !scan.requestsToday(blank) else { return nil }
+        let attribute = blank.role == .date ? nil : Attribute(label: blank.role.rawValue)
+        var item = ReviewItem(
+            id: "scan-" + blank.id.uuidString,
+            label: attribute?.rawValue ?? "Page \(page+1) · field \(offset+1)",
+            attribute: attribute, page: page, bounds: bounds, overlay: blank.id, required: false)
+        if blank.role == .birth || blank.role == .date { item.dateFormat = FormDate.mask(label) }
+        return item
+    }
+
     private func targets(in next: inout Answers, saveLayout: Bool) -> [ReviewItem] {
         var items = prepared?.targets ?? []
         if let scans {
@@ -1222,22 +1297,11 @@ extension Editor {
                     next.layouts?[index] = layout
                 }
                 for (offset, blank) in layout.enumerated() {
-                    let bounds = scan.pageRect(blank.unit)
-                    if next.overlays.contains(where: {
-                        $0.id != blank.id && $0.page == index && $0.bounds.intersects(bounds)
-                    }) {
-                        continue
+                    if let item = Self.scanTarget(
+                        blank, scan: scan, page: index, offset: offset, overlays: next.overlays)
+                    {
+                        items.append(item)
                     }
-                    let label = scan.label(above: blank) ?? ""
-                    if Self.excluded(label) || (blank.role == .date && scan.requestsToday(blank)) { continue }
-                    let attribute: Attribute? =
-                        blank.role == .date ? nil : Attribute(label: blank.role.rawValue)
-                    var item = ReviewItem(
-                        id: "scan-" + blank.id.uuidString,
-                        label: attribute?.rawValue ?? "Page \(index+1) · field \(offset+1)",
-                        attribute: attribute, page: index, bounds: bounds, overlay: blank.id, required: false)
-                    item.dateFormat = FormDate.mask(label)
-                    items.append(item)
                 }
             }
         }
@@ -1279,17 +1343,15 @@ extension Editor {
             }
         }
         guard !items.isEmpty else { throw CopyError.noFields }
-        let counts = Dictionary(grouping: items.compactMap(\.attribute), by: { $0 })
+        Self.markRepeatedFields(in: &items)
         for i in items.indices {
             let item = items[i]
             if let key = item.attribute {
-                let repeated = (counts[key]?.count ?? 0) > 1
                 let partialPostal = key == .region && facts[key] == nil
                 let candidates = facts[partialPostal ? .postal : key] ?? []
-                items[i].repeated = repeated
                 items[i].partialPostal = partialPostal && !candidates.isEmpty
                 items[i].reviewOnly =
-                    item.reviewOnly == true || repeated || partialPostal
+                    item.reviewOnly == true || partialPostal
                     || candidates.contains { $0.contextual == true }
                 items[i].candidates = candidates.flatMap { fact -> [Evidence] in
                     var values = [fact.value]
@@ -1300,7 +1362,7 @@ extension Editor {
                         Evidence(
                             value: value, source: fact.source, excerpt: fact.excerpt,
                             uncertain: fact.uncertain || item.reviewOnly == true || values.count > 1
-                                || partialPostal || repeated
+                                || partialPostal
                                 || item.overlay != nil || !fits(value, item),
                             temporary: fact.temporary, contextual: fact.contextual,
                             recognized: fact.recognized, derived: fact.derived)
