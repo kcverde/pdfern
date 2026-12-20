@@ -239,7 +239,7 @@ enum LocalFacts {
             #"(?i)(?:^|\b)(?:live (?:at|on)|vivo en|moved to|previous address was|street(?: address)?\s*[:=]|address\s*[:=]|direcci[oó]n\s*:)\s*([^,;.\n]+?)(?=\s+last\b|[,;.\n]|$)"#
         ),
         (.city, #"(?i)\b(?:city|ciudad)\s*[:=]\s*([^,;.\n]+)"#),
-        (.region, #"(?i)\b(?:state\s*(?:and\s*)?zip(?: code)?\s*[:=]\s*|,\s*)([a-z]{2}\s+\d{5}(?:-\d{4})?)\b"#),
+        (.region, #"(?i)(?:\bstate\s*(?:and\s*)?zip(?: code)?\s*[:=]\s*|(?<=[\w.]),\s*)([a-z]{2}\s+\d{5}(?:-\d{4})?)\b"#),
         (
             .plate,
             #"(?i)\b(?:(?:license\s*)?plate|matr[ií]cula)\s*(?:is|[:=])\s*([a-z0-9 -]{2,16})(?=[,;.\n]|$)"#
@@ -247,6 +247,67 @@ enum LocalFacts {
     ]
     private static let rules = patterns.compactMap { key, pattern in
         (try? NSRegularExpression(pattern: pattern)).map { (key, $0) }
+    }
+
+    private static func isStateAndZIP(_ field: String) -> Bool {
+        field.wholeMatch(of: #/[A-Za-z]{2}\s+\d{5}(?:-\d{4})?/#) != nil
+    }
+
+    private static func addressClause(_ text: Substring) -> Substring {
+        var start = text.startIndex
+        for index in text.indices where ",.;".contains(text[index]) {
+            if text[index] == ";" { return text[..<index] }
+            let part = text[start..<index].trimmingCharacters(in: .whitespaces)
+            if text[index] == "," {
+                if isStateAndZIP(part) { return text[..<index] }
+                start = text.index(after: index)
+                continue
+            }
+            let rest = text[text.index(after: index)...]
+            if rest.hasPrefix(",") { continue }
+            // "St. Charles" starts a name, but "Cedar St." can end a sentence.
+            if part.wholeMatch(of: #/(?i)(?:\d+[a-z]?\s+)?(?:st|mt|ft)/#) != nil,
+                rest.prefixMatch(of: #/\s+\p{L}/#) != nil
+            {
+                continue
+            }
+            if part.firstMatch(of: #/(?i)\b(?:apt|ste|bldg|fl|rm|no)$/#) != nil,
+                rest.prefixMatch(of: #/\s*#?[\p{L}\d-]+(?=\s*[,.;]|$)/#) != nil
+            {
+                continue
+            }
+            return text[...index]
+        }
+        return text
+    }
+
+    private static func looksLikeCity(_ field: String) -> Bool {
+        field.wholeMatch(of: #/\p{L}[\p{L} .’'-]*\p{L}/#) != nil
+            && field.firstMatch(of: #/(?i)^(?:apt|apartment|suite|ste|unit|fl|building|bldg|room|rm|no)\b/#) == nil
+            && field.wholeMatch(of: #/(?i)(?:ph|rear|loft|studio|wing|tower|bsmt|upper|lower)(?:\s+\p{L})?/#) == nil
+            && field.firstMatch(of: #/(?i)\b(?:floor|penthouse|basement|(?:north|south|east|west) wing)\b/#) == nil
+    }
+
+    private static func splitAddress(_ address: String) -> (street: String, city: String?, uncertain: Bool) {
+        let parts = address.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        var fields = parts.filter { !$0.isEmpty }
+        let hasGaps = fields.count != parts.count
+        let hasRegion = fields.last.map(isStateAndZIP) == true
+        // Without a ZIP, "City, State" or "City, Country" is only a review suggestion.
+        if hasRegion || (fields.count >= 3 && fields.suffix(2).allSatisfy(looksLikeCity)) {
+            fields.removeLast()
+        }
+
+        // Work back from the state and ZIP. A unit without a city must stay with the street.
+        guard fields.count >= 2, let city = fields.last, looksLikeCity(city) else {
+            return (fields.joined(separator: ", "), nil, true)
+        }
+        fields.removeLast()
+        let knownUnit = fields.count == 2 && fields[1].wholeMatch(
+            of: #/(?i)(?:(?:apt|apartment|suite|ste|unit)\.?\s+#?\s*|#\s*)\d+[a-z]?/#) != nil
+        let reliable = hasRegion && !hasGaps && !address.contains(":") && (fields.count == 1 || knownUnit)
+        return (fields.joined(separator: ", "), city, !reliable)
     }
 
     static func extract(_ text: String, source: String, uncertain: Bool = false, temporary: Bool = false)
@@ -257,6 +318,7 @@ enum LocalFacts {
             let line = raw.trimmingCharacters(in: .whitespaces)
             let range = NSRange(line.startIndex..., in: line)
             let sensitiveContext = needsContext(line)
+            var addressRanges: [Range<String.Index>] = []
             func append(_ key: Attribute, _ value: String, _ excerpt: String, check: Bool = false) {
                 let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleaned.isEmpty else { return }
@@ -279,6 +341,12 @@ enum LocalFacts {
                         if key == .postal && declared == .region { continue }
                     }
                     var check = sensitiveContext
+                    // A comma-delimited region in another sentence may refer to a different address.
+                    if key == .region, line[full].hasPrefix(","), !addressRanges.isEmpty,
+                        !addressRanges.contains(where: { $0.contains(capture.lowerBound) })
+                    {
+                        check = true
+                    }
                     if key == .name
                         && (value.split(separator: " ").count > 5 || value.contains(where: \.isNumber))
                     {
@@ -310,9 +378,12 @@ enum LocalFacts {
                         }
                         if String(line[full]).lowercased().hasSuffix("born") { check = true }
                     }
-                    if key == .street {
+                    // Keep the street rule's stop before phrases such as "last July".
+                    if key == .street, line[capture.upperBound...].first?.isWhitespace != true {
+                        let clause = addressClause(line[capture.lowerBound...])
+                        addressRanges.append(clause.startIndex..<clause.endIndex)
+                        let address = String(clause)
                         // Preserve apartment details when a postal code precedes the locality.
-                        let address = String(line[capture.lowerBound...])
                         if let match = address.firstMatch(of: #/^(.+),\s*(\d{4,6})\s+([\p{L}][\p{L} .’'-]*)$/#)
                         {
                             append(.street, String(match.1), address, check: true)
@@ -322,15 +393,17 @@ enum LocalFacts {
                                 address, check: true)
                             continue
                         }
+                        if address.contains(",") {
+                            let split = splitAddress(address)
+                            append(.street, split.street, address, check: split.uncertain)
+                            if let city = split.city { append(.city, city, address, check: split.uncertain) }
+                        } else {
+                            let street = clause.last == "." ? clause.dropLast() : clause
+                            append(.street, String(street), String(line[full.lowerBound..<street.endIndex]))
+                        }
+                        continue
                     }
                     append(key, value, String(line[full]), check: check)
-                    if key == .street {
-                        let parts = line[capture.upperBound...].split(
-                            separator: ",", omittingEmptySubsequences: false)
-                        if parts.count >= 3, parts[0].isEmpty {
-                            append(.city, String(parts[1]), String(parts[1]), check: check)
-                        }
-                    }
                 }
             }
             if let colon = line.firstIndex(of: ":"), let key = Attribute(label: String(line[..<colon])),
