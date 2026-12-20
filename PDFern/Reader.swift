@@ -8,8 +8,10 @@ final class ReadingView: PDFView {
     var blocksPrinting: Bool {
         if blockOutput?() == true { return true }
         guard let editor = (delegate as? Reader)?.editor else { return false }
-        // Printing draws the live page, including edits that a PDF export omits.
-        if editor.review?.items.contains(where: \.unfinished) == true { return true }
+        // Printing draws the live page, including edits and previews that a PDF export omits.
+        if editor.hasProvisionalPreviews || editor.review?.items.contains(where: \.unfinished) == true {
+            return true
+        }
         // A move temporarily hides the approved ink behind a nonprinting preview.
         guard let preview = editor.pendingMark else { return false }
         return editor.draft?.signatures?.contains { $0.id == preview.id } == true

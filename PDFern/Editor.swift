@@ -316,7 +316,8 @@ final class Editor {
     }
     private(set) var pendingMark: VisualSignature?
     private var provisional = Set<String>()
-    private var originalColors: [String: NSColor] = [:]
+    @ObservationIgnored private var originalColors: [ObjectIdentifier: NSColor?] = [:]
+    var hasProvisionalPreviews: Bool { !provisional.isEmpty }
     var scans: ScanIndex?
     private var guides: [PDFAnnotation] = []
     private(set) var addingField = false
@@ -951,7 +952,7 @@ final class Editor {
         var proposedIDs = Set<String>()
         if !hasRedactions, inspector != .redact, reviewIsCurrent, let ready = answers.review?.items {
             for item in ready where item.value(in: answers).isEmpty {
-                if let value = item.previewValue, fits(value, item) {
+                if let value = item.previewValue, !value.isEmpty, fits(value, item) {
                     proposedIDs.insert(item.id)
                     item.put(value, in: &answers)
                 }
@@ -961,15 +962,17 @@ final class Editor {
         for field in fields {
             guard let widget = widget(for: field) else { continue }
             let value = answers.fields[field.id] ?? field.value
-            if review != nil || provisional.contains(field.id) {
-                let ready = proposedIDs.contains(field.id)
-                if ready && !provisional.contains(field.id) {
-                    if let original = widget.fontColor { originalColors[field.id] = original }
+            let ready = proposedIDs.contains(field.id)
+            if ready != provisional.contains(field.id) {
+                let id = ObjectIdentifier(widget)
+                if ready {
+                    if originalColors.index(forKey: id) == nil {
+                        originalColors.updateValue(widget.fontColor, forKey: id)
+                    }
+                    widget.fontColor = NSColor(srgbRed: 0.13, green: 0.33, blue: 0.77, alpha: 1)
+                } else if let original = originalColors.removeValue(forKey: id) {
+                    widget.fontColor = original
                 }
-                widget.fontColor =
-                    ready
-                    ? NSColor(srgbRed: 0.13, green: 0.33, blue: 0.77, alpha: 1)
-                    : originalColors[field.id] ?? .black
                 changed.insert(field.page)
             }
             if (widget.widgetStringValue ?? "") != value {
@@ -977,7 +980,7 @@ final class Editor {
                 changed.insert(field.page)
             }
         }
-        provisional = proposedIDs
+        if provisional != proposedIDs { provisional = proposedIDs }
         refreshAnnotations(answers, in: pdf, changed: &changed)
         if hasRedactions {
             showing = false
@@ -1000,7 +1003,10 @@ final class Editor {
             switch self {
             case .text(let item, let proposed):
                 let annotation = Form.overlay(item)
-                if proposed { annotation.fontColor = NSColor(srgbRed: 0.13, green: 0.33, blue: 0.77, alpha: 1) }
+                if proposed {
+                    annotation.fontColor = NSColor(srgbRed: 0.13, green: 0.33, blue: 0.77, alpha: 1)
+                    annotation.shouldPrint = false
+                }
                 annotation.isReadOnly = true
                 return [annotation]
             case .mark(let mark):
