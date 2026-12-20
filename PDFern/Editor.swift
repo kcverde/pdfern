@@ -1276,7 +1276,7 @@ extension Editor {
                 items[i].manual = true
                 items[i].confirmed = old?.manual == true ? old?.confirmed == true : true
                 items[i].fromTemporary = old?.fromTemporary == true
-            } else if old?.skipped == true {
+            } else if previous?.profileID == profile.id, old?.skipped == true {
                 items[i].skipped = true
             }
         }

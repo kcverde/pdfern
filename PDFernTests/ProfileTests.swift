@@ -166,6 +166,10 @@ final class ProfileTests: XCTestCase {
         try prepareLearning(editor, profile: profile)
         let first = try XCTUnwrap(editor.learningItems.first?.approval)
         try editor.propose(profile: other, referenceIDs: [])
+        XCTAssertTrue(editor.learningItems.isEmpty)
+        for item in try XCTUnwrap(editor.review?.pending) {
+            try editor.resolve(item.id, .skip)
+        }
         let second = try XCTUnwrap(editor.learningItems.first?.approval)
         XCTAssertEqual(first.value, second.value)
         XCTAssertThrowsError(try editor.learn([first]))
@@ -382,6 +386,57 @@ final class ProfileTests: XCTestCase {
         let reloaded = makeVault()
         try reloaded.load()
         XCTAssertEqual(reloaded.profiles.count, 2)
+    }
+
+    func testSkipsStayWithTheActiveProfileAfterReopening() throws {
+        let form = try XCTUnwrap(PDFDocument(url: try fixture()))
+        let email = try XCTUnwrap(Form.widgets(form).first { $0.fieldName == "email" })
+        email.setValue(2, forAnnotationKey: .widgetFieldFlags)
+        let url = root.appendingPathComponent("RequiredEmail.pdf")
+        try XCTUnwrap(form.dataRepresentation()).write(to: url)
+        let vault = makeVault()
+        let first = try vault.save(Profile(name: "First", notes: "Full name: Maya Chen"), creating: true)
+        let second = try vault.save(Profile(name: "Second", notes: "My plate is ABC 123."), creating: true)
+        do {
+            let reader = try open(url, vault: vault)
+            defer { reader.close() }
+            let editor = try XCTUnwrap(reader.editor)
+            try editor.propose(profile: first, referenceIDs: [])
+            try editor.resolve("plate", .skip)
+            try editor.resolve("email", .skip)
+            try editor.resolve("city", .manual("Portland"))
+            XCTAssertTrue(editor.flush())
+        }
+
+        let reopened = try open(url, vault: vault)
+        defer { reopened.close() }
+        let restored = try XCTUnwrap(reopened.editor)
+        XCTAssertEqual(restored.review?.items.first { $0.id == "plate" }?.state, .skipped)
+        XCTAssertEqual(restored.review?.items.first { $0.id == "email" }?.state, .skipped)
+        try restored.refreshAutofill()
+        XCTAssertEqual(Set(restored.review?.items.filter(\.skipped).map(\.id) ?? []), ["plate", "email"])
+        XCTAssertEqual(restored.draft?.answers.fields["city"], "Portland")
+
+        try restored.propose(profile: second, referenceIDs: [])
+        let review = try XCTUnwrap(restored.review)
+        XCTAssertFalse(review.items.contains(where: \.skipped))
+        XCTAssertEqual(review.exceptions.first { $0.id == "email" && $0.required }?.state, .missing)
+        XCTAssertEqual(restored.requiredBlanks, 1)
+        let plate = try XCTUnwrap(review.items.first { $0.id == "plate" })
+        XCTAssertFalse(plate.required)
+        let candidate = try XCTUnwrap(plate.candidates.first)
+        XCTAssertEqual(candidate.value, "ABC 123")
+        XCTAssertTrue(review.ready.contains { $0.id == "plate" })
+        try restored.resolve("plate", .source(candidate.id))
+        XCTAssertEqual(restored.draft?.answers.fields["plate"], "ABC 123")
+        try restored.resolve("fullName", .skip)
+
+        try restored.propose(profile: first, referenceIDs: [])
+        let switchedBack = try XCTUnwrap(restored.review)
+        XCTAssertFalse(switchedBack.items.contains(where: \.skipped))
+        XCTAssertEqual(switchedBack.ready.first { $0.id == "fullName" }?.previewValue, "Maya Chen")
+        XCTAssertNil(restored.draft?.answers.fields["plate"])
+        XCTAssertEqual(restored.draft?.answers.fields["city"], "Portland")
     }
 
     func testIndependentSigningAndManualInvalidation() throws {
