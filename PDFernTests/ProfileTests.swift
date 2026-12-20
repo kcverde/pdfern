@@ -1505,4 +1505,104 @@ final class ProfileTests: XCTestCase {
             XCTAssertFalse(data.isEmpty)
         }
     }
+
+    func testAutofillPreviewPreservesOriginalColorsAndAvoidsUnchangedRewrites() throws {
+        let sample = try fixture()
+        let form = PDFDocument()
+        let colors: [[String: NSColor]] = [
+            ["fullName": .systemRed, "plate": .systemOrange, "street": .systemPurple],
+            ["fullName": .systemGreen, "city": .systemBrown],
+        ]
+        for (pageIndex, map) in colors.enumerated() {
+            let page = try XCTUnwrap(PDFDocument(url: sample)?.page(at: 0))
+            for w in page.annotations where w.type == "Widget" {
+                if let color = w.fieldName.flatMap({ map[$0] }) { w.fontColor = color }
+                else if pageIndex == 1 || w.fieldName == "city" { page.removeAnnotation(w) }
+            }
+            form.insert(page, at: pageIndex)
+        }
+        let url = root.appendingPathComponent("Colors.pdf")
+        try XCTUnwrap(form.dataRepresentation()).write(to: url)
+
+        let vault = makeVault()
+        let p1 = try vault.save(
+            Profile(name: "Maya", notes: "Full name: Maya Chen\nCity: Seattle\nStreet address: 42 Cedar Lane", references: [old]),
+            creating: true)
+        let p2 = try vault.save(Profile(name: "Elena", notes: "Full name: Elena Vega\nCity: Portland"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let widgets = try [(0, "fullName"), (1, "fullName"), (0, "plate"), (0, "street"), (1, "city")].map { page, name in
+            try XCTUnwrap(reader.document.page(at: page)?.annotations.first { $0.fieldName == name })
+        }
+        let (name0, name1, plate, street, city) = (widgets[0], widgets[1], widgets[2], widgets[3], widgets[4])
+        let originals = try widgets.map { try XCTUnwrap($0.fontColor) }
+        XCTAssertNotEqual(originals[0], originals[1])
+
+        try editor.propose(profile: p1, referenceIDs: [old.id])
+        XCTAssertEqual([name0, name1, city].map(\.widgetStringValue), ["Maya Chen", "Maya Chen", "Seattle"])
+        XCTAssertNotEqual(name0.fontColor, originals[0])
+        XCTAssertNotEqual(name1.fontColor, originals[1])
+        XCTAssertEqual([plate.fontColor, street.fontColor], [originals[2], originals[3]])
+
+        city.fontColor = .magenta
+        let sentinel = try XCTUnwrap(city.fontColor)
+        editor.select(.field("plate"))
+        editor.update("ABC-123")
+        editor.finish()
+        XCTAssertEqual([plate.widgetStringValue, plate.fontColor, city.fontColor] as [AnyHashable?], ["ABC-123", originals[2], sentinel])
+
+        try editor.propose(profile: p2, referenceIDs: [])
+        XCTAssertEqual([name0, name1, city].map(\.widgetStringValue), ["Elena Vega", "Elena Vega", "Portland"])
+        XCTAssertEqual(city.fontColor, sentinel)
+        try editor.resolve("city", .source(try XCTUnwrap(editor.review?.items.first { $0.id == "city" }?.candidates.first?.id)))
+        XCTAssertEqual(city.fontColor, originals[4])
+
+        try editor.discard()
+        XCTAssertEqual(widgets.compactMap(\.fontColor), originals)
+        XCTAssertTrue([name0, name1, plate, city].allSatisfy { ($0.widgetStringValue ?? "").isEmpty })
+    }
+
+    func testProvisionalPreviewsBlockPrintingAndDisableScanOverlayPrint() async throws {
+        let vault = makeVault()
+        let conflict = try vault.save(Profile(name: "Conflict", notes: "Street address: 42 Cedar Lane", references: [old]), creating: true)
+        var maya = try vault.save(Profile(name: "Maya", notes: "Full name: Maya Chen"), creating: true)
+        let reader = try open(try fixture("Form"), vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let name = try XCTUnwrap(reader.document.page(at: 0)?.annotations.first { $0.fieldName == "fullName" })
+
+        try editor.propose(profile: conflict, referenceIDs: [old.id])
+        XCTAssertFalse(reader.view.blocksPrinting)
+        try editor.propose(profile: maya, referenceIDs: [])
+        XCTAssertTrue(reader.view.blocksPrinting && name.shouldPrint)
+        editor.inspector = .redact
+        XCTAssertFalse(reader.view.blocksPrinting)
+        editor.inspector = .review
+        XCTAssertTrue(reader.view.blocksPrinting)
+        maya.notes = "Full name: Maya Lin"
+        maya = try vault.save(maya)
+        editor.profileDidChange()
+        XCTAssertFalse(reader.view.blocksPrinting)
+        try editor.propose(profile: maya, referenceIDs: [])
+        try editor.acceptReady()
+        XCTAssertFalse(reader.view.blocksPrinting)
+        editor.undo()
+        XCTAssertTrue(reader.view.blocksPrinting)
+        try editor.discard()
+        XCTAssertFalse(reader.view.blocksPrinting)
+
+        let scanReader = try open(try fixture("Scan"), vault: vault)
+        defer { scanReader.close() }
+        try await scan(scanReader)
+        let scanEditor = try XCTUnwrap(scanReader.editor)
+        try scanEditor.propose(profile: maya, referenceIDs: [])
+        let scanPage = try XCTUnwrap(scanReader.document.page(at: 0))
+        XCTAssertEqual(scanPage.annotations.first { $0.userName == "PDFern" && $0.contents == "Maya Lin" }?.shouldPrint, false)
+        XCTAssertTrue(scanReader.view.blocksPrinting)
+        let item = try XCTUnwrap(scanEditor.review?.items.first { $0.previewValue == "Maya Lin" })
+        try scanEditor.resolve(item.id, .source(try XCTUnwrap(item.candidates.first?.id)))
+        XCTAssertEqual(scanPage.annotations.first { $0.userName == "PDFern" && $0.contents == "Maya Lin" }?.shouldPrint, true)
+        XCTAssertFalse(scanReader.view.blocksPrinting)
+    }
 }
