@@ -8,9 +8,8 @@ struct SearchablePDF {
     let pages: [Int: ScanPage]
     let draft: Draft?
 
-    private func exportLines(_ scan: ScanPage, index: Int) -> [ScanLine] {
-        guard let draft else { return scan.lines }
-        let overlays = draft.answers.overlays.filter { $0.page == index }
+    private func exportLines(_ scan: ScanPage, overlays: [OverlayText]) -> [ScanLine] {
+        guard !overlays.isEmpty else { return scan.lines }
         return scan.lines.filter { line in
             let rect = scan.pageRect(line.unit)
             return !overlays.contains { overlay in
@@ -56,6 +55,7 @@ struct SearchablePDF {
         } else {
             base = source
         }
+        let overlays = Dictionary(grouping: draft?.answers.forOutput.overlays ?? [], by: \.page)
         let bytes = NSMutableData()
         guard let provider = CGDataProvider(data: base as CFData), let pdf = CGPDFDocument(provider),
             let consumer = CGDataConsumer(data: bytes),
@@ -79,7 +79,7 @@ struct SearchablePDF {
             output.concatenate(
                 page.getDrawingTransform(.cropBox, rect: box, rotate: 0, preserveAspectRatio: false).inverted())
             output.setTextDrawingMode(.invisible)
-            for item in exportLines(scan, index: index) {
+            for item in exportLines(scan, overlays: overlays[index] ?? []) {
                 let rect = item.unit.applying(CGAffineTransform(scaleX: box.width, y: box.height))
                 let font = CTFontCreateWithName("Helvetica" as CFString, max(1, rect.height), nil)
                 let line = CTLineCreateWithAttributedString(
@@ -121,7 +121,7 @@ struct SearchablePDF {
             else { throw CopyError.invalidOutput }
             guard let basePage = baseDocument.page(at: index) else { throw CopyError.invalidOutput }
             try verifyText(basePage, on: page)
-            for item in exportLines(scan, index: index) {
+            for item in exportLines(scan, overlays: overlays[index] ?? []) {
                 let rect = scan.pageRect(item.unit)
                 let text = page.selection(for: rect.insetBy(dx: -1, dy: -1))?.string ?? ""
                 guard text.filter({ !$0.isWhitespace }).contains(item.text.filter { !$0.isWhitespace })

@@ -451,6 +451,14 @@ final class Editor {
             return
         }
         finish()
+        // Removing the guide would detach the unfinished edit as ordinary printable text.
+        if review?.items.contains(where: { item in
+            item.unfinished && item.page == index && item.overlay != nil
+                && !fields.contains { $0.id == item.overlay }
+        }) == true {
+            message = "Finish or clear the pending edit before removing its field."
+            return
+        }
         var current = draft ?? Draft(stamp: stamp, digest: prepared.digest)
         var next = current.answers
         var layouts = next.layouts ?? [:]
@@ -526,7 +534,7 @@ final class Editor {
                 return
             }
             changeLayout(fields, on: index)
-            chosen = fields.first?.id
+            if blanks(index) == fields { chosen = fields.first?.id }
         }
         showGuides(index)
     }
@@ -735,10 +743,11 @@ final class Editor {
         }
     }
 
-    func update(_ input: String) {
-        guard let target, let baseline, let prepared, let stamp, !input.contains(where: \.isNewline) else {
+    func update(_ typed: String) {
+        guard let target, let baseline, let prepared, let stamp, !typed.contains(where: \.isNewline) else {
             return
         }
+        let input = typed.allSatisfy(\.isWhitespace) ? "" : typed
         var next = baseline
         switch target {
         case .field(let name):
@@ -765,14 +774,14 @@ final class Editor {
         {
             next.review?.items[i].manual = !input.isEmpty
             next.review?.items[i].fromTemporary =
-                (previous.fromTemporary && previous.value(in: baseline) == input)
+                (previous.fromTemporary && !input.isEmpty)
                 || previous.candidates.contains { $0.value == input && $0.temporary }
             if input.isEmpty { next.review?.items[i].candidates = [] }
             next.review?.items[i].confirmed = false
             next.review?.items[i].skipped = false
             next.review?.items[i].chosen = nil
         }
-        text = input
+        text = typed
         if draft == nil {
             guard next != baseline else { return }
             draft = Draft(stamp: stamp, digest: prepared.digest)
@@ -794,23 +803,29 @@ final class Editor {
     }
 
     // Keep confirmation in the same undo step as typing, including when moving between fields.
-    private func confirmPendingEdit() {
+    private func confirmPendingEdit(confirmRecovered: Bool = false) {
         guard let baseline, var current = draft, let target,
             let index = current.answers.review?.items.firstIndex(where: target.matches),
-            let item = current.answers.review?.items[index], item.manual
+            let item = current.answers.review?.items[index], item.unfinished
         else { return }
         let value = item.value(in: current.answers)
-        guard value != item.value(in: baseline),
-            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, fits(value, item)
-        else { return }
+        guard !value.allSatisfy(\.isWhitespace), fits(value, item) else { return }
+        if value == item.value(in: baseline) {
+            // Only Return or Apply approves untouched recovered text. Make that approval undoable.
+            guard confirmRecovered else { return }
+            var next = current.answers
+            next.review?.items[index].confirmed = true
+            commit(next)
+            return
+        }
         current.answers.review?.items[index].confirmed = true
         draft = current
         refresh()
         schedule()
     }
 
-    func finish(cancel: Bool = false) {
-        if !cancel { confirmPendingEdit() }
+    func finish(cancel: Bool = false, confirmRecovered: Bool = false) {
+        if !cancel { confirmPendingEdit(confirmRecovered: confirmRecovered) }
         if cancel, let baseline, var current = draft, current.answers != baseline {
             current.answers = baseline
             _ = current.undo.popLast()
@@ -861,6 +876,7 @@ final class Editor {
         pendingMark = mark
         guard let pdf = view.document else { return }
         var answers = draft?.answers ?? Answers()
+        if hasRedactions || inspector == .redact { answers = answers.forOutput }
         var proposedIDs = Set<String>()
         if !hasRedactions, inspector != .redact, reviewIsCurrent, let ready = answers.review?.items {
             for item in ready where item.value(in: answers).isEmpty {
@@ -1252,15 +1268,16 @@ extension Editor {
             profile, references: profile.references.filter { referenceIDs.contains($0.id) }, session: session,
             note: note)
         var items = targets(in: &next, saveLayout: true)
-        guard !items.isEmpty else { throw CopyError.noFields }
-        // A refresh must not silently erase accepted values or keep another person's
-        // answers when a field is unavailable (for example during an incomplete scan).
+        // An incomplete scan must not detach unfinished edits or drop accepted answers.
         if let previous {
             let ids = Set(items.map(\.id))
-            guard !previous.items.contains(where: { $0.confirmed && !$0.manual && !ids.contains($0.id) }) else {
+            guard !previous.items.contains(where: {
+                ($0.unfinished || ($0.confirmed && !$0.manual)) && !ids.contains($0.id)
+            }) else {
                 throw AutofillError.unavailableFields
             }
         }
+        guard !items.isEmpty else { throw CopyError.noFields }
         let counts = Dictionary(grouping: items.compactMap(\.attribute), by: { $0 })
         for i in items.indices {
             let item = items[i]
@@ -1290,10 +1307,14 @@ extension Editor {
                 }
             }
             let old = previous?.items.first { $0.id == item.id }
-            if !item.value(in: next).isEmpty {
+            let value = item.value(in: next)
+            if !value.allSatisfy(\.isWhitespace) {
                 items[i].manual = true
-                items[i].confirmed = old?.manual == true ? old?.confirmed == true : true
+                items[i].confirmed = old?.confirmed ?? true
                 items[i].fromTemporary = old?.fromTemporary == true
+            } else if !value.isEmpty {
+                // Older autosaves can contain whitespace that would block a new suggestion.
+                item.put("", in: &next)
             } else if previous?.profileID == profile.id, old?.skipped == true {
                 items[i].skipped = true
             }
@@ -1454,7 +1475,8 @@ extension Editor {
             guard !value.isEmpty else { throw CopyError.incompatible }
             item.manual = true
             item.fromTemporary =
-                temporaryValue == value || item.candidates.contains { $0.value == value && $0.temporary }
+                (temporaryValue != nil && review.items[i].unfinished) || temporaryValue == value
+                || item.candidates.contains { $0.value == value && $0.temporary }
         case .skip:
             value = ""
             item.skipped = true
@@ -1469,8 +1491,9 @@ extension Editor {
     }
 
     var requiredBlanks: Int {
-        let values = draft?.answers.fields ?? [:]
-        return Set(fields.filter { $0.required && (values[$0.id] ?? $0.value).isEmpty }.map(\.id)).count
+        let values = draft?.answers.forOutput.fields ?? [:]
+        let blank = fields.filter { $0.required && (values[$0.id] ?? $0.value).allSatisfy(\.isWhitespace) }
+        return Set(blank.map(\.id)).count
     }
 
     private func exportSuffix() -> String? {

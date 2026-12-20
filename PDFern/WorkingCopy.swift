@@ -66,6 +66,22 @@ struct Answers: Codable, Equatable {
     var marks: [PageMark]?
     var redactions: [RedactionRegion]?
     var hasRedactions: Bool { redactions?.isEmpty == false }
+
+    // Autosave includes interrupted Fill edits. Only the editor should display them.
+    var forOutput: Answers {
+        guard let review else { return self }
+        var result = self
+        var omitted = Set<UUID>()
+        for item in review.items where !item.confirmed {
+            if let overlay = item.overlay {
+                omitted.insert(overlay)
+            } else {
+                result.fields[item.id] = nil
+            }
+        }
+        if !omitted.isEmpty { result.overlays.removeAll { omitted.contains($0.id) } }
+        return result
+    }
 }
 
 struct SourceStamp: Codable, Equatable {

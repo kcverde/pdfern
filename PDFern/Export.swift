@@ -87,7 +87,9 @@ enum Form {
             && font.capHeight - font.descender <= bounds.height
     }
 
-    static func apply(_ answers: Answers, to pdf: PDFDocument) throws {
+    @discardableResult
+    static func apply(_ snapshot: Answers, to pdf: PDFDocument) throws -> Answers {
+        let answers = snapshot.forOutput
         let fields = Dictionary(grouping: widgets(pdf)) { $0.fieldName ?? "" }
         for (name, value) in answers.fields {
             guard let group = fields[name] else { throw CopyError.incompatible }
@@ -116,6 +118,7 @@ enum Form {
             else { throw CopyError.overflow }
             page.addAnnotation(overlay(item))
         }
+        return answers
     }
 }
 
@@ -155,7 +158,7 @@ struct ExportJob {
         guard let pdf = PDFDocument(data: source), Data(SHA256.hash(data: source)) == draft.digest
         else { throw CopyError.invalidOutput }
         try Form.supported(pdf)
-        try Form.apply(draft.answers, to: pdf)
+        let answers = try Form.apply(draft.answers, to: pdf)
         for signature in draft.signatures ?? [] {
             try signature.validate(in: pdf)
             for annotation in signature.annotations() {
@@ -190,14 +193,14 @@ struct ExportJob {
                     }
                 }
                 for widget in original.annotations where widget.type == "Widget" {
-                    if let name = widget.fieldName, let value = draft.answers.fields[name] {
+                    if let name = widget.fieldName, let value = answers.fields[name] {
                         try checkText(value, in: widget.bounds)
                     }
                 }
-                for mark in draft.answers.marks ?? [] where mark.page == index && mark.tool.needsText {
+                for mark in answers.marks ?? [] where mark.page == index && mark.tool.needsText {
                     try checkText(mark.text, in: mark.bounds)
                 }
-                for item in draft.answers.overlays where item.page == index {
+                for item in answers.overlays where item.page == index {
                     try checkText(item.text, in: item.bounds)
                 }
                 for mark in draft.signatures ?? [] where mark.page == index {
@@ -228,7 +231,7 @@ struct ExportJob {
                 guard page.annotations.count == original.annotations.count else {
                     throw CopyError.invalidOutput
                 }
-                for item in draft.answers.overlays where item.page == index {
+                for item in answers.overlays where item.page == index {
                     guard
                         page.annotations.contains(where: {
                             $0.type == "FreeText" && $0.contents == item.text && $0.hasAppearanceStream
@@ -239,7 +242,7 @@ struct ExportJob {
         }
         if kind == .editable {
             let fields = Form.widgets(copy)
-            for (name, value) in draft.answers.fields {
+            for (name, value) in answers.fields {
                 let group = fields.filter { $0.fieldName == name }
                 guard !group.isEmpty,
                     group.allSatisfy({ ($0.widgetStringValue ?? "") == value && $0.hasAppearanceStream })
