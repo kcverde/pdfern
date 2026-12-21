@@ -228,7 +228,11 @@ enum LocalFacts {
             #"(?i)\b(?:postal code|post ?code|zip(?: code)?|c[oó]digo postal)\s*[:=]\s*([\p{L}0-9 -]{3,12})$"#
         ),
 
-        (.name, #"(?i)(?:^|\b)(?:i['’]m|my name is|full\s*name\s*[:=]|name\s*:|nombre\s*:)\s*([^,;.\n]+)"#),
+        // Keep initials and suffixes intact, stopping before a birth clause or the next label.
+        (
+            .name,
+            #"(?i)(?:^|\b)(?:i['’]m|my name is|full\s*name\s*[:=]|name\s*:|nombre\s*:)\s*([\p{L}\p{M}’' .,-]+?)(?=,?\s+born\s+|[.,]\s+(?:(?:my|i)\s+|\p{L}+\s*[:=])|;|$)"#
+        ),
         (
             .birth,
             #"(?i)\b(?:born(?: on)?|date\s*of\s*birth|dob|birthdate|fecha de nacimiento)\s*[:=]?\s*(\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4})"#
@@ -257,6 +261,8 @@ enum LocalFacts {
         field.wholeMatch(of: #/[A-Za-z]{2}\s+\d{5}(?:-\d{4})?/#) != nil
     }
 
+    private static let unit = #/(?i)\s*(?:(?:apt|apartment|suite|ste|unit)\.?\s+#?\s*|#\s*)\d+[a-z]?(?=\s*[,.;]|$)/#
+
     private static func addressClause(_ text: Substring) -> Substring {
         var start = text.startIndex
         for index in text.indices where ",.;".contains(text[index]) {
@@ -268,7 +274,7 @@ enum LocalFacts {
                 continue
             }
             let rest = text[text.index(after: index)...]
-            if rest.hasPrefix(",") { continue }
+            if rest.hasPrefix(",") || rest.prefixMatch(of: unit) != nil { continue }
             // "St. Charles" starts a name, but "Cedar St." can end a sentence.
             if part.wholeMatch(of: #/(?i)(?:\d+[a-z]?\s+)?(?:st|mt|ft)/#) != nil,
                 rest.prefixMatch(of: #/\s+\p{L}/#) != nil
@@ -308,8 +314,7 @@ enum LocalFacts {
             return (fields.joined(separator: ", "), nil, true)
         }
         fields.removeLast()
-        let knownUnit = fields.count == 2 && fields[1].wholeMatch(
-            of: #/(?i)(?:(?:apt|apartment|suite|ste|unit)\.?\s+#?\s*|#\s*)\d+[a-z]?/#) != nil
+        let knownUnit = fields.count == 2 && fields[1].wholeMatch(of: unit) != nil
         let reliable = hasRegion && !hasGaps && !address.contains(":") && (fields.count == 1 || knownUnit)
         return (fields.joined(separator: ", "), city, !reliable)
     }
@@ -356,11 +361,6 @@ enum LocalFacts {
                     {
                         check = true
                     }
-                    if key == .name
-                        && (value.split(separator: " ").count > 5 || value.contains(where: \.isNumber))
-                    {
-                        check = true
-                    }
                     if key == .plate && !value.contains(where: \.isNumber) { check = true }
                     if key == .birth {
                         let parts = value.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
@@ -385,7 +385,11 @@ enum LocalFacts {
                         {
                             continue
                         }
-                        if String(line[full]).lowercased().hasSuffix("born") { check = true }
+                        if value.contains(".") || value.contains(",") || value.split(separator: " ").count > 5
+                            || String(line[full]).lowercased().hasSuffix("born")
+                        {
+                            check = true
+                        }
                     }
                     // Keep the street rule's stop before phrases such as "last July".
                     if key == .street, line[capture.upperBound...].first?.isWhitespace != true {

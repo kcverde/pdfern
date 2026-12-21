@@ -225,7 +225,11 @@ extension ReviewItem {
 
     func matches(_ input: String, answer: String?) -> Bool {
         guard let answer else { return false }
-        return input == answer || formatted(input) == answer
+        return input == answer || formatted(input) == answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func matchesTemporary(_ input: String) -> Bool {
+        candidates.contains { $0.temporary && matches(input, answer: $0.value) }
     }
 
     func allows(_ value: String) -> Bool {

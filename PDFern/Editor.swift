@@ -771,11 +771,16 @@ final class Editor {
         select(.field(names[(index + names.count + direction) % names.count]), reveal: true)
     }
 
-    // The displayed widget owns its font, including any embedded font specific to this PDF.
+    // Only overlays change while editing. Index the live widgets once per page,
+    // keeping separate bounds and fonts for repeated occurrences of a field.
+    @ObservationIgnored private var widgetsByPage: [Int: [String: [PDFAnnotation]]] = [:]
+
     private func widget(for field: Field) -> PDFAnnotation? {
-        view.document?.page(at: field.page)?.annotations.first {
-            $0.type == "Widget" && $0.fieldName == field.id && $0.bounds == field.bounds
+        if widgetsByPage[field.page] == nil, let page = view.document?.page(at: field.page) {
+            let widgets = page.annotations.filter { $0.type == "Widget" }
+            widgetsByPage[field.page] = Dictionary(grouping: widgets) { $0.fieldName ?? "" }
         }
+        return widgetsByPage[field.page]?[field.id]?.first { $0.bounds == field.bounds }
     }
 
     private func fits(_ value: String, in field: Field) -> Bool {
@@ -834,7 +839,7 @@ final class Editor {
                 next.review?.items[i].manual = !input.isEmpty
                 next.review?.items[i].fromTemporary =
                     (previous.fromTemporary && !input.isEmpty)
-                    || previous.candidates.contains { $0.value == input && $0.temporary }
+                    || previous.matchesTemporary(input)
                 if input.isEmpty { next.review?.items[i].candidates = [] }
                 next.review?.items[i].confirmed = false
                 next.review?.items[i].skipped = false
@@ -1159,6 +1164,7 @@ final class Editor {
         clearGuides()
         if detached { view.window?.close() }
         prepared = nil
+        widgetsByPage.removeAll()
     }
 
     func prepareSave(_ present: @escaping @MainActor (SaveSource) -> Void) {
@@ -1415,7 +1421,7 @@ extension Editor {
             if !value.allSatisfy(\.isWhitespace) {
                 items[i].manual = true
                 items[i].confirmed = old?.confirmed ?? true
-                items[i].fromTemporary = old?.fromTemporary == true
+                items[i].fromTemporary = old?.fromTemporary == true || items[i].matchesTemporary(value)
             } else if !value.isEmpty {
                 // Older autosaves can contain whitespace that would block a new suggestion.
                 item.put("", in: &next)
@@ -1587,8 +1593,8 @@ extension Editor {
             guard !value.isEmpty else { throw CopyError.incompatible }
             item.manual = true
             item.fromTemporary =
-                (temporaryValue != nil && review.items[i].unfinished) || temporaryValue == value
-                || item.candidates.contains { $0.value == value && $0.temporary }
+                (temporaryValue != nil && review.items[i].unfinished) || item.matches(value, answer: temporaryValue)
+                || item.matchesTemporary(value)
         case .skip:
             value = ""
             item.skipped = true
@@ -1660,7 +1666,7 @@ extension Editor {
             let value = item.value(in: answers)
             guard !value.isEmpty,
                 !item.candidates.contains(where: {
-                    $0.value == value && ($0.temporary || $0.source.hasPrefix("Profile notes"))
+                    ($0.temporary || $0.source.hasPrefix("Profile notes")) && item.matches(value, answer: $0.value)
                 })
             else { return nil }
             let approval = LearningApproval(

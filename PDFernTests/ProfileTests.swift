@@ -161,6 +161,37 @@ final class ProfileTests: XCTestCase {
         XCTAssertTrue(history[.street]?.first?.contextual == true)
     }
 
+    func testPunctuatedNamesRequireReviewAndStreetKeepsUnitInExport() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        for name in ["Maya A. Chen", "J. I. Smith", "Dr. Maya Chen", "Chen, Maya", "Maya Chen, Jr."] {
+            let notes = "Full name: \(name)\nStreet address: 42 Cedar St. Apt 5, Portland, OR 97205"
+            let profile = try vault.save(Profile(name: "Maya", notes: notes), creating: true)
+            try editor.propose(profile: profile, referenceIDs: [])
+            let item = try XCTUnwrap(editor.review?.items.first { $0.id == "fullName" })
+            XCTAssertEqual(item.candidates.map(\.value), [name])
+            XCTAssertEqual(item.state, .conflict)
+            try editor.acceptReady()
+            XCTAssertNil(editor.draft?.answers.fields["fullName"])
+            try editor.resolve(item.id, .source(XCTUnwrap(item.candidates.first?.id)))
+            let draft = try XCTUnwrap(editor.draft)
+            let bytes = try ExportJob(source: Data(contentsOf: url), draft: draft, kind: .editable).render()
+            let copy = try XCTUnwrap(PDFDocument(data: bytes))
+            let widgets = Form.widgets(copy)
+            XCTAssertEqual(widgets.first { $0.fieldName == "fullName" }?.widgetStringValue, name)
+            XCTAssertEqual(widgets.first { $0.fieldName == "street" }?.widgetStringValue, "42 Cedar St. Apt 5")
+        }
+        let prose = LocalFacts.extract("I’m Maya A. Chen, born 03/18/1991.", source: "Notes")
+        XCTAssertEqual(prose[.name]?.map(\.value), ["Maya A. Chen"])
+        XCTAssertTrue(prose[.name]?.first?.uncertain == true)
+        let mixed = LocalFacts.extract("Full name: Maya A. Chen. Email: maya@example.org", source: "Notes")
+        XCTAssertEqual(mixed[.name]?.map(\.value), ["Maya A. Chen"])
+        XCTAssertEqual(mixed[.email]?.map(\.value), ["maya@example.org"])
+    }
+
     func testLearningAppendsOnlyApprovedFactsWithOneSeparator() throws {
         let url = try fixture()
         let vault = makeVault()
@@ -293,6 +324,10 @@ final class ProfileTests: XCTestCase {
     }
 
     func testBulkAcceptanceKeepsApartmentWithStreet() throws {
+        try checkAddress("42 Cedar St. #5", street: "42 Cedar St. #5", city: nil, region: nil)
+        try checkAddress(
+            "42 Cedar St. Apt. 5, Portland, OR 97205.",
+            street: "42 Cedar St. Apt. 5", city: "Portland", region: "OR 97205")
         try checkAddress(
             "42 Cedar Lane, Apt 5, Portland, OR 97205.",
             street: "42 Cedar Lane, Apt 5", city: "Portland", region: "OR 97205")
@@ -1396,7 +1431,11 @@ final class ProfileTests: XCTestCase {
         try checkTemporaryFact(manual: false)
     }
 
-    private func checkTemporaryFact(manual: Bool) throws {
+    func testPaddedTemporaryFillEditStaysOutOfLearningAfterRelaunch() throws {
+        try checkTemporaryFact(manual: true, value: " ABC 123 ")
+    }
+
+    private func checkTemporaryFact(manual: Bool, value: String = "ABC 123") throws {
         let url = try fixture()
         let vault = makeVault()
         let profile = try vault.save(Profile(name: "Maya", notes: notes), creating: true)
@@ -1408,19 +1447,20 @@ final class ProfileTests: XCTestCase {
         if manual {
             XCTAssertNil(editor.proposal("plate"))
             editor.select(.field("plate"))
-            editor.update("ABC 123")
+            editor.update(value)
             editor.finish()
             XCTAssertEqual(editor.review?.items.first { $0.id == "plate" }?.manual, true)
             XCTAssertTrue(editor.review?.items.first { $0.id == "plate" }?.fromTemporary == true)
         }
         try editor.acceptReady()
         XCTAssertTrue(editor.review?.pending.isEmpty == true)
+        XCTAssertTrue(editor.learningItems.isEmpty)
         XCTAssertTrue(editor.flush())
         reader.close()
         let reopened = try open(url, vault: makeVault())
         defer { reopened.close() }
         let restored = try XCTUnwrap(reopened.editor)
-        XCTAssertEqual(restored.draft?.answers.fields["plate"], "ABC 123")
+        XCTAssertEqual(restored.draft?.answers.fields["plate"], value)
         XCTAssertTrue(restored.reviewIsCurrent)
         XCTAssertTrue(restored.learningItems.isEmpty)
         let encoded = try JSONEncoder().encode(restored.draft)
@@ -1656,6 +1696,28 @@ final class ProfileTests: XCTestCase {
             let data = try ExportJob(source: bytes, draft: draft, kind: kind).render()
             XCTAssertFalse(data.isEmpty)
         }
+    }
+
+    func testRepeatedWidgetsOnOnePageKeepTheirOwnBounds() throws {
+        let form = try XCTUnwrap(PDFDocument(url: fixture()))
+        let short = try XCTUnwrap(Form.widgets(form).first { $0.fieldName == "plate" })
+        short.fieldName = "fullName"
+        short.bounds.size.width = 36
+        let url = root.appendingPathComponent("Shared.pdf")
+        try XCTUnwrap(form.dataRepresentation()).write(to: url)
+        let reader = try open(url, vault: makeVault())
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let widgets = try XCTUnwrap(reader.document.page(at: 0)).annotations.filter { $0.fieldName == "fullName" }
+        XCTAssertEqual(widgets.count, 2)
+        editor.select(.field("fullName"))
+        editor.update("Maya Chen")
+        XCTAssertTrue(editor.overflow)
+        editor.update("Jo")
+        XCTAssertFalse(editor.overflow)
+        XCTAssertEqual(widgets.map(\.widgetStringValue), ["Jo", "Jo"])
+        editor.undo()
+        XCTAssertTrue(widgets.allSatisfy { ($0.widgetStringValue ?? "").isEmpty })
     }
 
     func testAutofillPreviewPreservesOriginalColorsAndAvoidsUnchangedRewrites() throws {
