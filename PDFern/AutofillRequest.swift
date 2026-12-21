@@ -216,10 +216,16 @@ struct AutofillRequest: Identifiable {
 }
 
 extension ReviewItem {
-    func formatted(_ raw: String) -> String {
+    func formatted(_ input: String) -> String {
+        let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard attribute == .birth, let dateFormat else { return raw }
         let values = FormDate.conversions(raw, mask: dateFormat)
         return values.count == 1 ? values[0] : raw
+    }
+
+    func matches(_ input: String, answer: String?) -> Bool {
+        guard let answer else { return false }
+        return input == answer || formatted(input) == answer
     }
 
     func allows(_ value: String) -> Bool {

@@ -338,10 +338,15 @@ enum LocalFacts {
                         let full = Range(match.range, in: line)
                     else { continue }
                     let value = String(line[capture])
-                    if let colon = line.firstIndex(of: ":"), capture.lowerBound > colon,
-                        let declared = Attribute(label: String(line[..<colon]))
-                    {
-                        if key == .name && declared != .name { continue }
+                    // Match the whole label, not a suffix like "name" in "Company name".
+                    // Keep contextual alternatives such as "Previous address" for review.
+                    if let separator = line[full.lowerBound..<capture.lowerBound].firstIndex(where: { ":=".contains($0) }) {
+                        let declared = Attribute(label: String(line[..<separator]))
+                        if (key == .name || key == .street), declared != key,
+                            declared != nil || !sensitiveContext
+                        {
+                            continue
+                        }
                         if key == .postal && declared == .region { continue }
                     }
                     var check = sensitiveContext

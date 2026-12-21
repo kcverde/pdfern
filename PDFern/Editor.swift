@@ -822,18 +822,24 @@ final class Editor {
             next.overlays.removeAll { $0.id == id }
             if !input.isEmpty { next.overlays.append(item) }
         }
-        if let i = next.review?.items.firstIndex(where: target.matches),
-            let previous = baseline.review?.items[i],
-            input != previous.value(in: baseline) || (input.isEmpty && previous.previewValue != nil)
-        {
-            next.review?.items[i].manual = !input.isEmpty
-            next.review?.items[i].fromTemporary =
-                (previous.fromTemporary && !input.isEmpty)
-                || previous.candidates.contains { $0.value == input && $0.temporary }
-            if input.isEmpty { next.review?.items[i].candidates = [] }
-            next.review?.items[i].confirmed = false
-            next.review?.items[i].skipped = false
-            next.review?.items[i].chosen = nil
+        if let i = baseline.review?.items.firstIndex(where: target.matches), let previous = baseline.review?.items[i] {
+            let existing = previous.value(in: baseline)
+            let preview = previous.previewValue
+            // Returning to the displayed suggestion restores the preview, including its approval rules.
+            if previous.matches(input, answer: preview)
+                || (previous.confirmed && !previous.manual && previous.matches(input, answer: existing))
+            {
+                next = baseline
+            } else if input != existing || (input.isEmpty && preview != nil) {
+                next.review?.items[i].manual = !input.isEmpty
+                next.review?.items[i].fromTemporary =
+                    (previous.fromTemporary && !input.isEmpty)
+                    || previous.candidates.contains { $0.value == input && $0.temporary }
+                if input.isEmpty { next.review?.items[i].candidates = [] }
+                next.review?.items[i].confirmed = false
+                next.review?.items[i].skipped = false
+                next.review?.items[i].chosen = nil
+            }
         }
         text = typed
         if draft == nil {
@@ -882,7 +888,7 @@ final class Editor {
         // Only Apply or Return may accept an untouched suggestion. Show the evidence
         // for uncertain matches, even when there is just one possible value.
         if confirmRecovered, !cancel, let target, let item = review?.items.first(where: target.matches),
-            !text.isEmpty, item.previewValue == text
+            !text.isEmpty, item.matches(text, answer: item.previewValue)
         {
             endEditing()
             if item.state == .ready && reviewIsCurrent {
@@ -1555,6 +1561,13 @@ extension Editor {
         let queue = exceptions.isEmpty ? review.ready : exceptions
         let position = queue.firstIndex { $0.id == id } ?? 0
         var item = review.items[i]
+        var choice = choice
+        if case .manual(let input) = choice {
+            if item.confirmed && item.matches(input, answer: item.value(in: next)) { return }
+            if item.matches(input, answer: item.previewValue), let fact = item.candidates.first {
+                choice = .source(fact.id)
+            }
+        }
         let temporaryValue = item.fromTemporary ? item.value(in: next) : nil
         let value: String
         item.chosen = nil
@@ -1570,13 +1583,8 @@ extension Editor {
             item.chosen = factID
             item.fromTemporary = fact.temporary
         case .manual(let input):
-            value = item.formatted(input.trimmingCharacters(in: .whitespacesAndNewlines))
+            value = item.formatted(input)
             guard !value.isEmpty else { throw CopyError.incompatible }
-            // Reconfirming a source answer must not turn it into a cross-profile manual edit.
-            if item.confirmed {
-                let existing = item.value(in: next)
-                if input == existing || value == existing { return }
-            }
             item.manual = true
             item.fromTemporary =
                 (temporaryValue != nil && review.items[i].unfinished) || temporaryValue == value

@@ -478,16 +478,14 @@ private struct AnswerRow: View {
         }
     }
 
-    private var value: String { item.formatted(input.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    private var value: String { item.formatted(input) }
     private var matchingSource: Evidence? {
-        guard editor.reviewIsCurrent else { return nil }
-        return item.candidates.first { candidate in
-            candidate.value == input && (editingSource.map { $0 == candidate.id } ?? (input == item.previewValue))
-        }
+        guard editor.reviewIsCurrent, let editingSource else { return nil }
+        return item.candidates.first { $0.id == editingSource && item.matches(input, answer: $0.value) }
     }
 
     private var canConfirm: Bool {
-        if item.confirmed && (input == answer || value == answer) {
+        if item.confirmed && item.matches(input, answer: answer) {
             guard let source = matchingSource, source.id != item.chosen else { return false }
         }
         return !value.isEmpty && editor.fits(value, item)

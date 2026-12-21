@@ -94,6 +94,73 @@ final class ProfileTests: XCTestCase {
         XCTAssertFalse(text.contains("Maya Chen"))
     }
 
+    func testEquivalentPreviewsStayWithTheirProfileInFillAndReview() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let maya = try vault.save(Profile(name: "Maya", notes: notes), creating: true)
+        let taylor = try vault.save(
+            Profile(name: "Taylor", notes: "Full name: Taylor Fox\nEmail: taylor@example.org"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: maya, referenceIDs: [])
+        try editor.resolve("fullName", .manual(" Maya Chen "))
+        editor.closeInspector()
+        editor.select(.field("email"))
+        let preview = editor.text
+        XCTAssertEqual(preview, "maya@example.org")
+        editor.update(preview + "x")
+        editor.update(preview)
+        XCTAssertNil(editor.draft?.answers.fields["email"])
+        editor.finish(confirmRecovered: true)
+        for id in ["fullName", "email"] {
+            let item = try XCTUnwrap(editor.review?.items.first { $0.id == id })
+            XCTAssertTrue(item.confirmed && !item.manual)
+            XCTAssertEqual(item.chosen, item.candidates.first?.id)
+        }
+        editor.undo()
+        XCTAssertEqual(editor.proposal("email"), preview)
+        editor.undo(redo: true)
+        editor.select(.field("email"))
+        editor.update(preview + " ")
+        editor.finish()
+
+        try editor.propose(profile: taylor, referenceIDs: [])
+        try editor.acceptReady()
+        for item in try XCTUnwrap(editor.review?.pending) { try editor.resolve(item.id, .skip) }
+        XCTAssertTrue(editor.learningItems.isEmpty)
+        let flat = try ExportJob(source: Data(contentsOf: url), draft: XCTUnwrap(editor.draft), kind: .flat).render()
+        let text = try XCTUnwrap(PDFDocument(data: flat)?.string)
+        XCTAssertTrue(text.contains("Taylor Fox"))
+        XCTAssertTrue(text.contains("taylor@example.org"))
+        XCTAssertFalse(text.lowercased().contains("maya"))
+    }
+
+    func testExplicitLabelsDoNotSupplyUnrelatedReadyAnswers() throws {
+        let url = try fixture()
+        let vault = makeVault()
+        let profile = try vault.save(
+            Profile(name: "Maya", notes: "Email address: maya@example.org\nCompany name: Northbank"), creating: true)
+        let reader = try open(url, vault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        try editor.propose(profile: profile, referenceIDs: [])
+        try editor.acceptReady()
+        let draft = try XCTUnwrap(editor.draft)
+        XCTAssertEqual(draft.answers.fields, ["email": "maya@example.org"])
+        let bytes = try ExportJob(source: Data(contentsOf: url), draft: draft, kind: .editable).render()
+        let copy = try XCTUnwrap(PDFDocument(data: bytes))
+        let filled = Form.widgets(copy).filter { !($0.widgetStringValue ?? "").isEmpty }
+        XCTAssertEqual(filled.map(\.fieldName), ["email"])
+
+        let facts = LocalFacts.extract(
+            "Email address = maya@example.org\nName: Maya Chen\nAddress: 42 Cedar Lane", source: "Notes")
+        XCTAssertEqual(facts[.name]?.map(\.value), ["Maya Chen"])
+        XCTAssertEqual(facts[.street]?.map(\.value), ["42 Cedar Lane"])
+        let history = LocalFacts.extract("Previous address: 18 Alder Road", source: "Notes")
+        XCTAssertTrue(history[.street]?.first?.contextual == true)
+    }
+
     func testLearningAppendsOnlyApprovedFactsWithOneSeparator() throws {
         let url = try fixture()
         let vault = makeVault()
@@ -1029,6 +1096,8 @@ final class ProfileTests: XCTestCase {
         editor.closeInspector()
         editor.select(.field("fullName"))
         XCTAssertEqual(editor.text, "Maya Chen")
+        editor.update("Maya C")
+        editor.update(" Maya Chen ")
         editor.finish(confirmRecovered: true)
         XCTAssertEqual(editor.inspector, .review)
         XCTAssertEqual(editor.selectedReviewID, name.id)
@@ -1065,6 +1134,12 @@ final class ProfileTests: XCTestCase {
 
         editor.select(.field(email.id))
         XCTAssertEqual(editor.text, "once@example.org")
+        editor.update("once@example.or")
+        editor.update("once@example.org")
+        editor.finish()
+        XCTAssertNil(editor.draft?.answers.fields[email.id])
+        XCTAssertEqual(editor.proposal(email.id), "once@example.org")
+        editor.select(.field(email.id))
         editor.finish(confirmRecovered: true)
         let draft = try XCTUnwrap(editor.draft)
         let accepted = try XCTUnwrap(draft.answers.review?.items.first { $0.id == email.id })
@@ -1327,12 +1402,16 @@ final class ProfileTests: XCTestCase {
         let profile = try vault.save(Profile(name: "Maya", notes: notes), creating: true)
         let reader = try open(url, vault: vault)
         let editor = try XCTUnwrap(reader.editor)
-        try editor.propose(profile: profile, referenceIDs: [], note: "My plate is ABC 123.")
+        // Two competing temporary facts leave no preview. Typing one is a genuine manual entry.
+        let note = manual ? "My plate is ABC 123.\nMy plate is DEF 456." : "My plate is ABC 123."
+        try editor.propose(profile: profile, referenceIDs: [], note: note)
         if manual {
+            XCTAssertNil(editor.proposal("plate"))
             editor.select(.field("plate"))
             editor.update("ABC 123")
             editor.finish()
             XCTAssertEqual(editor.review?.items.first { $0.id == "plate" }?.manual, true)
+            XCTAssertTrue(editor.review?.items.first { $0.id == "plate" }?.fromTemporary == true)
         }
         try editor.acceptReady()
         XCTAssertTrue(editor.review?.pending.isEmpty == true)

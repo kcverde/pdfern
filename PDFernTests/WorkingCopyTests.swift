@@ -468,6 +468,28 @@ final class WorkingCopyTests: XCTestCase {
         XCTAssertEqual(try store(url).restore()?.0.answers, draft.answers)
     }
 
+    func testEncodingFailurePrecedesSharedLockAndLeavesNoPartialDraft() throws {
+        let url = try sample()
+        let source = try Data(contentsOf: url)
+        let writer = store(url)
+        var draft = Draft(stamp: try SourceStamp(url), source: source)
+        draft.scale = .infinity
+        let folder = root.appendingPathComponent("private")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fd = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return XCTFail("Could not open the draft directory") }
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertThrowsError(try writer.flush(draft, source: source)) { error in
+            XCTAssertTrue(error is EncodingError, "\(error)")
+        }
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        draft.scale = 1
+        try writer.flush(draft, source: source)
+        XCTAssertEqual(try store(url).restore()?.0.scale, 1)
+    }
+
     func testBusyStoreCanRetryWithoutLosingEdits() throws {
         let url = try sample()
         let source = try Data(contentsOf: url)

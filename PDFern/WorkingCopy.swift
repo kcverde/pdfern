@@ -271,6 +271,12 @@ final class DraftStore: @unchecked Sendable {
     }
 
     private func write(_ draft: Draft, source: Data) throws {
+        // Encode on this document's queue before locking the directory shared by all drafts.
+        let encoded = try Self.encodeState(draft)
+        try withMutationLock { try persist(draft, source: source, encoded: encoded) }
+    }
+
+    private func persist(_ draft: Draft, source: Data, encoded: Data) throws {
         let manager = FileManager.default
         let previous = try checkedState()
         let mayCreate = try previous == nil
@@ -291,7 +297,7 @@ final class DraftStore: @unchecked Sendable {
             guard let bytes = box.combined else { throw CopyError.unavailable }
             try bytes.write(to: original, options: .atomic)
         }
-        let box = try AES.GCM.seal(Self.encodeState(draft), using: key, authenticating: binding)
+        let box = try AES.GCM.seal(encoded, using: key, authenticating: binding)
         guard let bytes = box.combined else { throw CopyError.unavailable }
         try bytes.write(to: state, options: .atomic)
         expectedState = .saved(SHA256.hash(data: bytes), id: draft.id)
@@ -299,13 +305,13 @@ final class DraftStore: @unchecked Sendable {
 
     func save(_ draft: Draft, source: Data, completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
         queue.async {
-            let result = Result { try self.withMutationLock { try self.write(draft, source: source) } }
+            let result = Result { try self.write(draft, source: source) }
             DispatchQueue.main.async { completion(result) }
         }
     }
 
     func flush(_ draft: Draft, source: Data) throws {
-        try queue.sync { try withMutationLock { try write(draft, source: source) } }
+        try queue.sync { try write(draft, source: source) }
     }
 
     func discard() throws {
