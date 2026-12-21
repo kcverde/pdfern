@@ -4,7 +4,7 @@
 
 A native Mac PDF reader and editor with optional cloud reading tools. Fill in a document, close it mid-edit and come back later. Export a separate copy while keeping the original intact.
 
-[**Version 0.7.4 · Release notes**](Docs/Release-0.7.4.md) — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
+[**Version 0.7.5 · Release notes**](Docs/Release-0.7.5.md) — Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
 
 Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses Apple Intelligence on supported Macs, checks suggestions against your selected sources and shows the evidence for review. The [interactive prototype](Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
@@ -16,7 +16,7 @@ Use full Xcode with the macOS 26 SDK or newer. The deployment target is macOS 14
 ./Scripts/prepare-pdf-tools.sh
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
-open release/PDFern-0.7.4.dmg
+open release/PDFern-0.7.5.dmg
 ```
 
 Quit PDFern before dragging the new copy into Applications. Local builds do not check for software updates. The separate [distribution workflow](Docs/Distribution.md) prepares signed updates and notarization. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
@@ -49,7 +49,7 @@ After unlocking a supported PDF with full permissions, choose **File → Save As
 
 ### Redact · synthetic evaluation only
 
-**Do not use this feature to release sensitive material.** The [independent security assessment](Docs/Redaction-assessment.md) is pending. The standard build supports staging and preview. To exercise the save step locally, run `./Scripts/build-reader.sh --evaluate-redaction` and open `release/PDFern-0.7.4-evaluation.dmg`. Both builds use the same local working copies.
+**Do not use this feature to release sensitive material.** The [independent security assessment](Docs/Redaction-assessment.md) is pending. The standard build supports staging and preview. To exercise the save step locally, run `./Scripts/build-reader.sh --evaluate-redaction` and open `release/PDFern-0.7.5-evaluation.dmg`. Both builds use the same local working copies.
 
 1. Open a fictional PDF and choose **Tools → Redact**. Select text and choose **Mark Selected Text**, draw a box, or press ⌘K in the panel to add one. Select a region in the list to move or resize it with the keyboard. Adding a region revokes any signature approval.
 2. **Find All** checks embedded text, annotations, field values and a fresh OCR pass over the visible pages. Check results individually with **Show**, **Mark** and **Skip**. The same text can appear twice. OCR marks entire lines. On supported Macs, **Suggest on This Page** uses Apple Intelligence locally. Both methods can miss sensitive content.
