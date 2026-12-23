@@ -4,7 +4,7 @@
 
 A native PDF reader and editor for macOS 14 and later. Fill out forms, mark up pages and export a separate PDF. PDFern saves your edits in an encrypted working copy and leaves the original untouched.
 
-[User guide](Docs/Guide.md) · [Build and install](#build-and-install) · [Release notes for 0.7.5](Docs/Release-0.7.5.md)
+[**Download PDFern 0.7.5**](https://github.com/kcverde/pdfern/releases/tag/v0.7.5) · [User guide](Docs/Guide.md) · [Build from source](#build-from-source)
 
 ![PDFern showing two possible street addresses beside a Northbank annual pass application](Docs/Screenshots/autofill-review.png)
 
@@ -20,7 +20,11 @@ A native PDF reader and editor for macOS 14 and later. Fill out forms, mark up p
 
 > **Redaction is experimental.** Use it only with fictional documents. Markup, cropping and flattening cannot securely remove sensitive content.
 
-## Build and install
+## Installation
+
+Download the DMG from [GitHub Releases](https://github.com/kcverde/pdfern/releases/latest), quit PDFern and drag the app into Applications. This build is ad hoc signed and has no automatic updater. Apple has not notarized it, so macOS may block it from opening.
+
+### Build from source
 
 Use Xcode with the macOS 26 SDK or newer and either CMake 3.31 or `uv`. Run these commands from the repository root.
 
@@ -29,6 +33,8 @@ Use Xcode with the macOS 26 SDK or newer and either CMake 3.31 or `uv`. Run thes
 open release/PDFern-0.7.5.dmg
 ```
 
-Quit PDFern and drag the app into Applications. Local builds are ad hoc signed, lack Apple notarization and have no automatic updater.
+[Development and tests](Docs/Guide.md#build-and-install) · [Distribution](Docs/Distribution.md)
 
-[Development and tests](Docs/Guide.md#build-and-install) · [Distribution](Docs/Distribution.md) · [Third-party notices](Native/Notices.txt)
+## License
+
+PDFern’s source code is licensed under the [Mozilla Public License 2.0](LICENSE). The PDFern name, logo and app icon are reserved for the official project. See the [branding policy](BRANDING.md) and [third-party notices](Native/Notices.txt).

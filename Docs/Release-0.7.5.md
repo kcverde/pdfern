@@ -13,6 +13,6 @@ Existing drafts keep their saved answers. Check names and apartment numbers in o
 
 ## Installation
 
-Quit PDFern, open the disk image and drag PDFern into Applications. Choose **Replace** when prompted. The ZIP contains the same app.
+Download [PDFern-0.7.5.dmg](https://github.com/kcverde/pdfern/releases/download/v0.7.5/PDFern-0.7.5.dmg), quit PDFern, open the disk image and drag PDFern into Applications. Choose **Replace** when prompted. The ZIP contains the same app.
 
-This local build is ad hoc signed and has no automatic updater or Apple notarization. macOS may ask for Keychain access again.
+This build is ad hoc signed and has no automatic updater or Apple notarization. macOS may block it from opening or ask for Keychain access again. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
