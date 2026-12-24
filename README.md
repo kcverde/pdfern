@@ -4,7 +4,7 @@
 
 A native PDF reader and editor for macOS 14 and later. Fill out forms, mark up pages and export a separate PDF. PDFern saves your edits in an encrypted working copy and leaves the original untouched.
 
-[**Download PDFern 0.7.5**](https://github.com/kcverde/pdfern/releases/tag/v0.7.5) · [User guide](Docs/Guide.md) · [Build from source](#build-from-source)
+[**Download PDFern 0.7.6**](https://github.com/kcverde/pdfern/releases/tag/v0.7.6) · [User guide](Docs/Guide.md) · [Build from source](#build-from-source)
 
 ![PDFern showing two possible street addresses beside a Northbank annual pass application](Docs/Screenshots/autofill-review.png)
 
@@ -30,7 +30,7 @@ Use Xcode with the macOS 26 SDK or newer and either CMake 3.31 or `uv`. Run thes
 
 ```sh
 ./Scripts/build-reader.sh
-open release/PDFern-0.7.5.dmg
+open release/PDFern-0.7.6.dmg
 ```
 
 [Running tests](Docs/Guide.md#running-tests) · [Distribution](Docs/Distribution.md)

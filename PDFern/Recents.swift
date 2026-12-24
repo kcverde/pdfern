@@ -28,6 +28,9 @@ struct DropZone<Content: View>: View {
 }
 
 struct Recents: View {
+    private static let logo = Bundle.main.url(forResource: "PDFern", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) }
+
     @State private var book: BookSession?
     let choose: () -> Void
     let open: ([URL]) -> Void
@@ -42,7 +45,10 @@ struct Recents: View {
             if files.isEmpty { Spacer() }
             VStack(spacing: 16) {
                 HStack(spacing: 12) {
-                    Image("PDFern").resizable().scaledToFit().frame(width: 56, height: 56)
+                    if let logo = Self.logo {
+                        Image(nsImage: logo).resizable().scaledToFit().frame(width: 56, height: 56)
+                            .accessibilityHidden(true)
+                    }
                     Text("PDFern").font(.system(size: 32, weight: .semibold, design: .rounded))
                 }
                 Button(action: choose) {
