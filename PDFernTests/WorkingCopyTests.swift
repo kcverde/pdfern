@@ -17,6 +17,14 @@ extension Editor {
             url: url, view: view, store: store, prepared: prepare(data), draft: restored?.0,
             profileVault: profileVault)
     }
+
+    // Let the real autosave finish or fail without forcing a synchronous flush.
+    func waitForAutosave(timeout: Duration = .seconds(5)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while dirty && !saveFailed && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
 }
 
 @MainActor
@@ -132,7 +140,7 @@ final class WorkingCopyTests: XCTestCase {
         editor.update("Fern4827")
         editor.finish()
         XCTAssertEqual(page.annotations.last?.contents, "Fern4827")
-        try await Task.sleep(for: .milliseconds(750))
+        try await editor.waitForAutosave(timeout: .milliseconds(750))
         XCTAssertFalse(editor.dirty)
         let recovered = try XCTUnwrap(store.restore())
         XCTAssertEqual(recovered.0.answers.fields["fullName"], "Maya Chen")
@@ -615,10 +623,7 @@ final class WorkingCopyTests: XCTestCase {
         editor.update("Local")
         draft.answers.fields["fullName"] = "Saved elsewhere"
         try a.flush(draft, source: source)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while editor.dirty && !editor.saveFailed && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await editor.waitForAutosave()
         XCTAssertTrue(editor.dirty && editor.saveFailed)
         XCTAssertTrue(editor.saveConflict)
         XCTAssertEqual(editor.message, CopyError.draftConflict.localizedDescription)

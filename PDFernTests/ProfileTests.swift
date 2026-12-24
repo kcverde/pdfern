@@ -1259,10 +1259,7 @@ final class ProfileTests: XCTestCase {
             }
             let partial = "once@example.or"
             editor.update(partial)
-            let deadline = ContinuousClock.now + .seconds(5)
-            while editor.dirty && !editor.saveFailed && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
+            try await editor.waitForAutosave()
             XCTAssertFalse(editor.dirty)
             XCTAssertEqual(editor.target, target)
 
@@ -1563,10 +1560,7 @@ final class ProfileTests: XCTestCase {
         candidate.bounds.origin.y += 100
         candidate.date = nil
         editor.previewMark(candidate)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while editor.dirty && !editor.saveFailed && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await editor.waitForAutosave()
         XCTAssertFalse(editor.dirty)
         XCTAssertTrue(editor.pendingMark == candidate)
         XCTAssertTrue(try editor.store.restore()?.0.signatures == [original])

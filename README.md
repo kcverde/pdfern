@@ -33,7 +33,7 @@ Use Xcode with the macOS 26 SDK or newer and either CMake 3.31 or `uv`. Run thes
 open release/PDFern-0.7.5.dmg
 ```
 
-[Development and tests](Docs/Guide.md#build-and-install) · [Distribution](Docs/Distribution.md)
+[Running tests](Docs/Guide.md#running-tests) · [Distribution](Docs/Distribution.md)
 
 ## License
 

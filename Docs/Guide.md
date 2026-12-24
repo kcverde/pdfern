@@ -119,16 +119,26 @@ See the [product roadmap](Product.md), [design brief](../Design/Style.md), [engi
 
 ## Build and install
 
-Use full Xcode with the macOS 26 SDK or newer. The deployment target is macOS 14. Prepare the native libraries once before opening [PDFern.xcodeproj](../PDFern.xcodeproj) or running the tests. The build downloads checksum-pinned qpdf and libjpeg-turbo source and builds both Mac architectures in `.build/`. Install CMake 3.31 or use `uv` for the project-local CMake fallback. The packaged app needs no Homebrew libraries.
+Use full Xcode with the macOS 26 SDK or newer. The deployment target is macOS 14. Install CMake 3.31 or use `uv` for the project-local CMake fallback. The test and build scripts prepare checksum-pinned qpdf and libjpeg-turbo for both Mac architectures in `.build/` on first use. If you start in [Xcode](../PDFern.xcodeproj), run `./Scripts/prepare-pdf-tools.sh` first. The packaged app needs no Homebrew libraries.
 
 ```sh
-./Scripts/prepare-pdf-tools.sh
-xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test
 ./Scripts/build-reader.sh
 open release/PDFern-0.7.5.dmg
 ```
 
 Quit PDFern before dragging the new copy into Applications. Local builds do not check for software updates. The separate [distribution workflow](Distribution.md) prepares signed updates and notarization. The disk image and ZIP in `release/` are local ad-hoc builds without Developer ID notarization. The checked-in project is generated from [project.yml](../project.yml). Run `xcodegen generate` after changing the target definitions or adding source files.
+
+## Running tests
+
+Run these from the repository root.
+
+| When | Command | Coverage |
+| --- | --- | --- |
+| Working on one area | `./Scripts/test.sh ProfileTests` | One complete test class. Use the filename from [PDFernTests](../PDFernTests/) without `.swift`. |
+| Checking everyday changes | `./Scripts/test.sh` | All native tests except reader performance and live Apple Intelligence tests. |
+| Before a release | `./Scripts/test.sh full` | The full Xcode suite. Live model tests skip if Apple Intelligence is unavailable. |
+
+Xcode’s Test action still runs the full suite. For releases, also run the independent export checks below.
 
 ## Checking exports
 

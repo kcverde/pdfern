@@ -9,7 +9,7 @@ The protected object is a newly written, deliberately image-only copy of every v
 ## Reproduce with fictional data
 
 ```sh
-xcodebuild -project PDFern.xcodeproj -scheme PDFern -destination 'platform=macOS' -derivedDataPath .build/Xcode test -only-testing:PDFernTests/RedactionTests
+./Scripts/test.sh RedactionTests
 ./Scripts/check-redaction.sh
 ./Scripts/build-reader.sh
 ./Scripts/build-reader.sh --evaluate-redaction
