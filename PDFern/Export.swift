@@ -280,9 +280,7 @@ enum PDFDestinationWriter {
         guard offset == bytes.endIndex else { throw CopyError.invalidOutput }
     }
 
-    static func write(to url: URL, original: URL?, verifyStaging: Bool = false, render: () throws -> Data)
-        throws
-    {
+    static func write(to url: URL, original: URL?, render: () throws -> Data) throws {
         guard url.isFileURL,
             url.resolvingSymlinksInPath().standardizedFileURL
                 != original?.resolvingSymlinksInPath().standardizedFileURL,
@@ -303,7 +301,7 @@ enum PDFDestinationWriter {
         try bytes.write(to: temporary, options: .withoutOverwriting)
         guard try currentDigest() == before
         else { throw CopyError.changed }
-        if verifyStaging { try verify(temporary, against: bytes) }
+        try verify(temporary, against: bytes)
         try Task.checkCancellation()
         guard renamex_np(temporary.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)

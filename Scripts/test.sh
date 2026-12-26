@@ -10,7 +10,9 @@ usage() {
 [[ $# -le 1 ]] || usage
 case "${1-quick}" in
   quick)
-    echo "Quick run excludes reader performance and live Apple Intelligence tests."
+    echo "Quick run excludes reader performance, UI text recognition and live Apple Intelligence tests."
+    # Keep the keyboard and recovery assertions in the same tests as their optional visual checks.
+    export TEST_RUNNER_PDFERN_SKIP_UI_OCR=1
     set -- -skip-testing:PDFernTests/ReaderPerformanceTests \
       -skip-testing:PDFernTests/AutofillAITests/testLiveAppleMatchingOnFictionalForm \
       -skip-testing:PDFernTests/AutofillAITests/testOnDeviceFindsEvidenceBeyondBasicRules \

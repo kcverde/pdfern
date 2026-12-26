@@ -1,7 +1,6 @@
 import CryptoKit
 import PDFKit
 import SwiftUI
-import Vision
 import XCTest
 
 @testable import PDFern
@@ -130,14 +129,17 @@ final class FormDateTests: XCTestCase {
         let first = Reader(access: FileAccess(url), document: try Application.load(url))
         let initial = try Editor.preparedFixture(url: url, view: first.view, store: store, profileVault: vault)
         try initial.propose(profile: profile, referenceIDs: [])
-        let dob = try XCTUnwrap(initial.review?.items.first { $0.id == "dateOfBirth" })
-        XCTAssertEqual(Set(dob.candidates.map(\.value)), ["04/05/1991", "05/04/1991"])
-        XCTAssertNil(initial.proposal("dateOfBirth"))
         XCTAssertTrue(initial.flush())
         first.close()
         let reader = Reader(access: FileAccess(url), document: try Application.load(url))
         reader.editor = try Editor.preparedFixture(
             url: url, view: reader.view, store: store, restored: store.restore(), profileVault: vault)
+        defer { reader.close() }
+        let editor = try XCTUnwrap(reader.editor)
+        let dob = try XCTUnwrap(editor.review?.items.first { $0.id == "dateOfBirth" })
+        XCTAssertEqual(Set(dob.candidates.map(\.value)), ["04/05/1991", "05/04/1991"])
+        XCTAssertNil(editor.proposal("dateOfBirth"))
+        guard checkVisibleLabels else { print("Skipped Autofill UI OCR"); return }
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
@@ -149,10 +151,7 @@ final class FormDateTests: XCTestCase {
             })
         window.contentView = host
         window.orderFront(nil)
-        defer {
-            window.close()
-            reader.close()
-        }
+        defer { window.close() }
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             window.appearance = try XCTUnwrap(NSAppearance(named: appearance))
             for width: CGFloat in [1040, 660] {
@@ -160,14 +159,7 @@ final class FormDateTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(150))
                 let toolbar = CGRect(
                     x: 0, y: host.isFlipped ? 0 : host.bounds.height - 90, width: width, height: 90)
-                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: toolbar))
-                host.cacheDisplay(in: toolbar, to: bitmap)
-                let request = VNRecognizeTextRequest()
-                request.usesLanguageCorrection = false
-                let image = try XCTUnwrap(bitmap.cgImage)
-                try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-                let labels = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
-                    separator: " ")
+                let labels = try await visibleText(in: host, rect: toolbar)
                 let context = "Buttons at \(width) in \(appearance.rawValue) · \(labels)"
                 XCTAssertTrue(labels.contains("Autofill"), context)
                 XCTAssertTrue(labels.contains("Review"), context)

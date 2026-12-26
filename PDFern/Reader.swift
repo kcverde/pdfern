@@ -271,7 +271,9 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         editor?.scans = index
         index.onUpdate = { [weak self] page in
             guard let self else { return }
-            if !self.searching { self.appendRecognizedHits(page) }
+            if !self.searching, let scan = self.scans?.pages[page] {
+                self.appendRecognizedHits([page: scan])
+            }
             if self.pageNumber == page + 1 { self.editor?.showGuides(page) }
         }
         index.follow(pageNumber - 1)
@@ -432,22 +434,27 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         view.go(to: bounds, on: page)
     }
 
-    private func appendRecognizedHits(_ index: Int) {
-        guard !searchText.isEmpty, let scan = scans?.pages[index],
-            indexedHits.insert(index).inserted
-        else { return }
+    func appendRecognizedHits(_ pages: [Int: ScanPage]) {
+        let text = searchText
+        guard !text.isEmpty, !pages.isEmpty else { return }
         let total = hits.count
-        let native = hits.filter { $0.page == index + 1 && $0.selection != nil }
-        for line in scan.lines {
-            for match in line.matches(searchText) {
-                let box = scan.pageRect(match)
-                guard !native.contains(where: { $0.bounds.intersects(box) }) else { continue }
-                hits.append(
-                    Hit(id: hits.count, page: index + 1, selection: nil, bounds: box, snippet: line.text))
+        var native: [Int: [CGRect]] = [:]
+        for hit in hits where hit.selection != nil && pages[hit.page - 1] != nil {
+            native[hit.page - 1, default: []].append(hit.bounds)
+        }
+        for (index, scan) in pages where indexedHits.insert(index).inserted {
+            let bounds = native[index] ?? []
+            for line in scan.lines {
+                for match in line.matches(text) {
+                    let box = scan.pageRect(match)
+                    guard !bounds.contains(where: { $0.intersects(box) }) else { continue }
+                    hits.append(
+                        Hit(id: hits.count, page: index + 1, selection: nil, bounds: box, snippet: line.text))
+                }
             }
         }
         guard total != hits.count else { return }
-        let currentID = selected.map { hits[$0].id }
+        let currentID = selectedHitID
         hits.sort { a, b in
             if a.page != b.page { return a.page < b.page }
             if a.bounds.midY != b.bounds.midY { return a.bounds.midY > b.bounds.midY }
@@ -518,7 +525,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         inFlight = false
         if acceptingHits {
             searching = false
-            if let scans { for index in scans.pages.keys.sorted() { appendRecognizedHits(index) } }
+            if let scans { appendRecognizedHits(scans.pages) }
         }
         acceptingHits = false
         Task { [weak self] in self?.startPendingSearch() }

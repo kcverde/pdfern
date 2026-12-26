@@ -277,24 +277,20 @@ enum LocalFacts {
             if rest.hasPrefix(",") || rest.prefixMatch(of: unit) != nil { continue }
             // "St. Charles" starts a name, but "Cedar St." can end a sentence.
             if part.wholeMatch(of: #/(?i)(?:\d+[a-z]?\s+)?(?:st|mt|ft)/#) != nil,
-                rest.prefixMatch(of: #/\s+\p{L}/#) != nil
-            {
-                continue
-            }
+                rest.prefixMatch(of: #/\s+\p{L}/#) != nil { continue }
             if part.firstMatch(of: #/(?i)\b(?:apt|ste|bldg|fl|rm|no)$/#) != nil,
-                rest.prefixMatch(of: #/\s*#?[\p{L}\d-]+(?=\s*[,.;]|$)/#) != nil
-            {
-                continue
-            }
+                rest.prefixMatch(of: #/\s*#?[\p{L}\d-]+(?=\s*[,.;]|$)/#) != nil { continue }
             return text[...index]
         }
         return text
     }
 
     private static func looksLikeCity(_ field: String) -> Bool {
+        // Keep a trailing unit identifier (e.g. "Lot A") with the street for review.
         field.wholeMatch(of: #/\p{L}[\p{L} .’'-]*\p{L}/#) != nil
+            && field.suffix(2).allSatisfy(\.isLetter)
             && field.firstMatch(of: #/(?i)^(?:apt|apartment|suite|ste|unit|fl|building|bldg|room|rm|no)\b/#) == nil
-            && field.wholeMatch(of: #/(?i)(?:ph|rear|loft|studio|wing|tower|bsmt|upper|lower)(?:\s+\p{L})?/#) == nil
+            && field.wholeMatch(of: #/(?i)ph|rear|loft|studio|wing|tower|bsmt|upper|lower/#) == nil
             && field.firstMatch(of: #/(?i)\b(?:floor|penthouse|basement|(?:north|south|east|west) wing)\b/#) == nil
     }
 
@@ -362,18 +358,13 @@ enum LocalFacts {
                         check = true
                     }
                     if key == .plate && !value.contains(where: \.isNumber) { check = true }
-                    if key == .birth {
-                        let parts = value.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-                        check =
-                            check || parts.count != 3 || !(1...12).contains(parts[0])
-                            || !(13...31).contains(parts[1]) || parts[2] < 1000
-                    }
                     if key == .birth && !check {
                         let parts = value.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-                        let date = DateComponents(
-                            calendar: Calendar(identifier: .gregorian), year: parts[2], month: parts[0],
-                            day: parts[1])
-                        check = !date.isValidDate || parts[2] > Calendar.current.component(.year, from: Date())
+                        // Only an unambiguous month/day/year can be accepted automatically.
+                        let calendar = Calendar(identifier: .gregorian)
+                        check = parts.count != 3 || !(1...12).contains(parts[0]) || !(13...31).contains(parts[1])
+                            || parts[2] < 1000 || parts[2] > calendar.component(.year, from: Date())
+                            || !DateComponents(calendar: calendar, year: parts[2], month: parts[0], day: parts[1]).isValidDate
                     }
                     if key == .name {
                         let lower = value.lowercased()
@@ -472,12 +463,7 @@ enum LocalFacts {
                     guard parts.allSatisfy({ $0.allSatisfy { $0.isLetter || "’'-".contains($0) } }) else {
                         continue
                     }
-                } else {
-                    guard
-                        fact.value.range(of: #"^[A-Za-z]{2}\s+\d{5}(?:-\d{4})?$"#, options: .regularExpression)
-                            != nil
-                    else { continue }
-                }
+                } else if !isStateAndZIP(fact.value) { continue }
                 facts[target, default: []].append(
                     Evidence(
                         value: String(parts[index]), source: fact.source,

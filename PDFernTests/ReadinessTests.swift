@@ -2,9 +2,26 @@ import CoreText
 import CryptoKit
 import PDFKit
 import SwiftUI
+import Vision
 import XCTest
 
 @testable import PDFern
+
+// xcodebuild forwards TEST_RUNNER_ variables to the test host without the prefix.
+let checkVisibleLabels = ProcessInfo.processInfo.environment["PDFERN_SKIP_UI_OCR"] != "1"
+
+@MainActor
+func visibleText(in view: NSView, rect: CGRect) async throws -> String {
+    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+    view.cacheDisplay(in: rect, to: bitmap)
+    let image = try XCTUnwrap(bitmap.cgImage)
+    return try await Task.detached {
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    }.value
+}
 
 @MainActor
 final class ReadinessTests: XCTestCase {
@@ -137,10 +154,7 @@ extension ReadinessTests {
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 720), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(
-            rootView: ReaderScreen(reader: reader, recents: {}, choose: {}).background(
-                Color(nsColor: .windowBackgroundColor)))
-        window.contentView = host
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
         defer { window.close() }
         window.makeKeyAndOrderFront(nil)
         let deadline = ContinuousClock.now + .seconds(40)
@@ -148,21 +162,9 @@ extension ReadinessTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertTrue(reader.scans?.ready == true)
-        func capture(_ name: String) async throws {
-            try await Task.sleep(for: .milliseconds(240))
-            let rect = host.bounds
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
-            host.cacheDisplay(in: rect, to: bitmap)
-            let shot = XCTAttachment(image: NSImage(cgImage: try XCTUnwrap(bitmap.cgImage), size: rect.size))
-            shot.name = name
-            shot.lifetime = .keepAlways
-            add(shot)
-        }
-        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
-        try await capture("Autofill")
         try editor.propose(profile: profile, referenceIDs: [])
-        window.appearance = NSAppearance(named: .aqua)
-        try await capture("Review")
+        // Let SwiftUI install the Review keyboard shortcuts.
+        try await Task.sleep(for: .milliseconds(240))
         let order = try XCTUnwrap(editor.review?.exceptions.map(\.id))
         XCTAssertGreaterThan(order.count, 1)
         XCTAssertEqual(editor.selectedReviewID, order[0])
@@ -233,8 +235,8 @@ extension ReadinessTests {
         let item = ReviewItem(
             id: "dob", label: "Birth date", attribute: .birth, page: 0, bounds: .zero, overlay: nil,
             required: false)
-        XCTAssertFalse(item.allows("2023-02-29"))
-        XCTAssertFalse(item.allows("123-456-7890"))
-        XCTAssertTrue(item.allows("29/02/2024"))
+        XCTAssertNil(item.verifiedValue("2023-02-29"))
+        XCTAssertNil(item.verifiedValue("123-456-7890"))
+        XCTAssertEqual(item.verifiedValue("29/02/2024"), "29/02/2024")
     }
 }

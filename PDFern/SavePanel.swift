@@ -116,7 +116,7 @@ struct SaveSource {
 
     func write(_ settings: SaveSettings, to destination: URL) throws -> URL {
         if !settings.format.image {
-            try PDFDestinationWriter.write(to: destination, original: url, verifyStaging: true) {
+            try PDFDestinationWriter.write(to: destination, original: url) {
                 try render(settings)
             }
             return destination

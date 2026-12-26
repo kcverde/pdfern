@@ -273,48 +273,6 @@ extension Editor.AutofillPlan {
     }
 }
 
-extension AutofillRequest.Source {
-    private var lineSeparator: Range<String.Index>? { label.range(of: " · line ", options: .backwards) }
-
-    var origin: String {
-        guard let lineSeparator else { return label }
-        return String(label[..<lineSeparator.lowerBound])
-    }
-
-    var lineNumber: Int? {
-        guard let lineSeparator else { return nil }
-        return Int(label[lineSeparator.upperBound...])
-    }
-}
-
-extension AutofillRequest {
-    struct SourceGroup: Identifiable {
-        let id: Int
-        let title: String
-        let temporary: Bool
-        var lines: [Source]
-        var ids: Set<Int> { Set(lines.map(\.id)) }
-    }
-
-    var sourceGroups: [SourceGroup] {
-        var groups: [SourceGroup] = []
-        for line in sources {
-            let origin = line.origin
-            // A line-number restart can also mark adjacent same-named, single-page files.
-            if let last = groups.indices.last, groups[last].title == origin,
-                groups[last].temporary == line.temporary,
-                let previous = groups[last].lines.last?.lineNumber, let number = line.lineNumber,
-                number > previous
-            {
-                groups[last].lines.append(line)
-            } else {
-                groups.append(SourceGroup(id: line.id, title: origin, temporary: line.temporary, lines: [line]))
-            }
-        }
-        return groups
-    }
-}
-
 private struct CloudPreview: View {
     let request: AutofillRequest
     let provider: Provider
@@ -362,9 +320,7 @@ private struct CloudPreview: View {
                         ForEach(group.lines) { source in
                             Toggle(isOn: selection(source.id)) {
                                 VStack(alignment: .leading) {
-                                    if let number = source.lineNumber {
-                                        Text("Line \(number)").font(.caption).foregroundStyle(.secondary)
-                                    }
+                                    Text("Line \(source.lineNumber)").font(.caption).foregroundStyle(.secondary)
                                     Text(verbatim: source.text).fixedSize(horizontal: false, vertical: true)
                                 }
                             }.padding(.leading, 20)

@@ -30,7 +30,7 @@ Use Xcode with the macOS 26 SDK or newer and either CMake 3.31 or `uv`. Run thes
 
 ```sh
 ./Scripts/build-reader.sh
-open release/PDFern-0.7.6.dmg
+open release/PDFern-0.7.7.dmg
 ```
 
 [Running tests](Docs/Guide.md#running-tests) · [Distribution](Docs/Distribution.md)

@@ -949,22 +949,7 @@ extension WorkingCopyTests {
         try await Task.sleep(for: .milliseconds(150))
         reader.saveAs()
         try await Task.sleep(for: .milliseconds(450))
-        let sheet = try XCTUnwrap(window.attachedSheet)
-        let view = try XCTUnwrap(sheet.contentView)
-        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        let capture = NSImage(size: view.bounds.size)
-        capture.lockFocus()
-        NSColor.windowBackgroundColor.setFill()
-        view.bounds.fill()
-        bitmap.draw(
-            in: view.bounds, from: .zero, operation: .sourceOver, fraction: 1,
-            respectFlipped: false, hints: nil)
-        capture.unlockFocus()
-        let attachment = XCTAttachment(image: capture)
-        attachment.lifetime = .keepAlways
-        attachment.name = "Save As"
-        add(attachment)
+        XCTAssertNotNil(window.attachedSheet?.contentView)
         reader.saveSession = nil
         try await Task.sleep(for: .milliseconds(450))
         XCTAssertNil(window.attachedSheet)

@@ -1,7 +1,6 @@
 import CryptoKit
 import PDFKit
 import SwiftUI
-import Vision
 import XCTest
 
 @testable import PDFern
@@ -228,19 +227,14 @@ extension RedactionTests {
         XCTAssertTrue(window.performKeyEquivalent(with: event))
         try await Task.sleep(for: .milliseconds(160))
         XCTAssertEqual(editor.regions.count, 2)
-        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let request = VNRecognizeTextRequest()
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
-        let list = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
-            separator: " ")
+        XCTAssertTrue(editor.flush())
+        guard checkVisibleLabels else { print("Skipped redaction UI OCR"); return }
+        let list = try await visibleText(in: host, rect: host.bounds)
         for expected in [
             "Mark Selected Text", "Add Box at Page Center", "Preview All Pages", "Width", "Height",
         ] {
             XCTAssertTrue(list.localizedCaseInsensitiveContains(expected), "Missing \(expected) in \(list)")
         }
-        XCTAssertTrue(editor.flush())
     }
 }
 

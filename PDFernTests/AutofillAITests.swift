@@ -61,33 +61,19 @@ final class AutofillAITests: XCTestCase {
     }
 
     func testDuplicateReferenceNamesKeepSeparateConsentAndPageOrder() {
-        let saved = ReferenceFile(name: "ID.pdf", pages: [
-            .init(text: "saved first\nextra", recognized: false), .init(text: "saved second", recognized: false),
-        ])
-        let temporary = ReferenceFile(name: "ID.pdf", pages: [
-            .init(text: "temporary first", recognized: false), .init(text: "temporary second", recognized: false),
-        ])
+        func file(_ lines: String...) -> ReferenceFile {
+            ReferenceFile(name: "ID.pdf", pages: lines.map { .init(text: $0, recognized: false) })
+        }
+        let saved = [file("first"), file("\nsecond")]
         let request = AutofillRequest(
-            items: [], profile: Profile(name: "Demo", references: [saved]), referenceIDs: [saved.id],
-            session: [temporary], note: "")
+            items: [], profile: Profile(name: "Demo", references: saved), referenceIDs: Set(saved.map(\.id)),
+            session: [file("\n\nthird"), file("\n\n\nfourth\nextra", "last")], note: "")
         let groups = request.sourceGroups
-        XCTAssertEqual(groups.map(\.id), [1, 3, 4, 5])
-        XCTAssertEqual(groups.map(\.temporary), [false, false, true, true])
-        XCTAssertEqual(groups.map(\.ids), [[1, 2], [3], [4], [5]])
+        XCTAssertEqual(groups.map(\.temporary), [false, false, true, true, true])
+        XCTAssertEqual(groups.map(\.ids), [[1], [2], [3], [4, 5], [6]])
+        XCTAssertEqual(request.sources.map(\.lineNumber), [1, 2, 3, 4, 5, 1])
         XCTAssertEqual(groups.flatMap(\.lines).map(\.id), request.sources.map(\.id))
-        XCTAssertFalse(request.prompt(including: groups.first?.ids ?? []).contains("temporary"))
-    }
-
-    func testAdjacentSavedAndTemporaryPagesWithSameTitleStaySeparate() {
-        let saved = ReferenceFile(name: "ID.pdf", pages: [.init(text: "saved", recognized: false)])
-        let temporary = ReferenceFile(name: "ID.pdf", pages: [.init(text: "\ntemporary", recognized: false)])
-        let request = AutofillRequest(
-            items: [], profile: Profile(name: "Demo", references: [saved]), referenceIDs: [saved.id],
-            session: [temporary], note: "")
-        XCTAssertEqual(request.sourceGroups.map(\.ids), [[1], [2]])
-        let plain = AutofillRequest.Source(id: 3, label: "Plain", text: "text", temporary: false)
-        XCTAssertNil(plain.lineNumber)
-        XCTAssertEqual(plain.origin, "Plain")
+        XCTAssertEqual(request.prompt(including: groups.first?.ids ?? []), "Fields:\n\nSources:\n1 first")
     }
 
     func testPreferredProviderRoundTrip() throws {
@@ -275,6 +261,8 @@ final class AutofillAITests: XCTestCase {
             id: "dateOfBirth", label: "Birth", attribute: .birth, page: 0, bounds: .zero, overlay: nil,
             required: false)
         row.dateFormat = "DD/MM/YYYY"
+        XCTAssertEqual(row.verifiedValue("18 de abril de 1991"), "18/04/1991")
+        XCTAssertNil(row.verifiedValue("04/05/1991"))
         XCTAssertEqual(row.formatted("18 de abril de 1991"), "18/04/1991")
         XCTAssertEqual(row.formatted("February 31 2001"), "February 31 2001")
         XCTAssertEqual(row.formatted("04/05/1991"), "04/05/1991")

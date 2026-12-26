@@ -90,6 +90,29 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(reader.query, "")
     }
 
+    func testCachedAndLateScanHitsKeepTheSelectedMatch() async throws {
+        let reader = try multipage(3)
+        defer { reader.close() }
+        reader.query = "Annual pass"
+        try await finish(reader)
+        reader.select(2)
+        let selectedID = try XCTUnwrap(reader.selectedHitID)
+        let crop = try XCTUnwrap(reader.document.page(at: 0)).bounds(for: .cropBox)
+        // One OCR match overlaps the native text. The other is in the blank page margin.
+        let scan = ScanPage(
+            crop: crop, rotation: 0, fingerprint: Data(),
+            lines: [
+                ScanLine(text: reader.query, confidence: 1, unit: CGRect(x: 0, y: 0, width: 1, height: 1)),
+                ScanLine(text: reader.query, confidence: 1, unit: CGRect(x: 0, y: 0, width: 0.1, height: 0.01)),
+            ], fields: [], widgets: [])
+        reader.appendRecognizedHits([0: scan, 2: scan])
+        XCTAssertEqual(reader.hits.map(\.page), [1, 1, 2, 3, 3])
+        XCTAssertEqual(reader.selectedHitID, selectedID)
+        reader.appendRecognizedHits([1: scan])
+        XCTAssertEqual(reader.hits.map(\.page), [1, 1, 2, 2, 3, 3])
+        XCTAssertEqual(reader.selectedHitID, selectedID)
+    }
+
     func testClosingCancelsDebouncedSearch() async throws {
         let reader = try multipage(2)
         reader.query = "Northbank"

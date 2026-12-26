@@ -208,7 +208,7 @@ final class BookSession: Identifiable {
         run("Saving PDF…") { _ in
             let access = FileAccess(url)
             defer { withExtendedLifetime(access) {} }
-            try PDFDestinationWriter.write(to: url, original: original, verifyStaging: true) {
+            try PDFDestinationWriter.write(to: url, original: original) {
                 try Task.checkCancellation()
                 return bytes
             }
@@ -217,17 +217,24 @@ final class BookSession: Identifiable {
 }
 
 struct BookPanel: View {
+    private struct OutputSettings: Equatable {
+        var range = ""
+        var quality = Quality.original
+        var protect = false
+        var password = ""
+        var confirmation = ""
+        var format = "PDF"
+        var dpi = 144
+        var jpeg = 0.85
+
+        var isPDF: Bool { format == "PDF" }
+        var compression: Double? { format == "JPEG" ? jpeg : nil }
+    }
+
     @Bindable var session: BookSession
     private var book: PageBook { session.book }
     @State private var selected = 0
-    @State private var range = ""
-    @State private var quality = Quality.original
-    @State private var protect = false
-    @State private var password = ""
-    @State private var confirmation = ""
-    @State private var format = "PDF"
-    @State private var dpi = 144
-    @State private var jpeg = 0.85
+    @State private var settings = OutputSettings()
     @State private var preview: BookPreview?
     @State private var tileRenderer = TileRenderer()
     @State private var status = ""
@@ -243,8 +250,8 @@ struct BookPanel: View {
     @Environment(\.dismiss) private var dismiss
 
     private var indices: IndexSet? {
-        if range.isEmpty { return IndexSet(book.pages.indices) }
-        return try? PageBook.range(range, count: book.pages.count)
+        if settings.range.isEmpty { return IndexSet(book.pages.indices) }
+        return try? PageBook.range(settings.range, count: book.pages.count)
     }
 
     var body: some View {
@@ -302,17 +309,10 @@ struct BookPanel: View {
         }
         .onChange(of: book.arrangement) { resetSelection() }
         .onChange(of: book.side) {
-            range = ""
+            settings.range = ""
             resetSelection()
         }
-        .onChange(of: dpi) { invalidate() }
-        .onChange(of: jpeg) { invalidate() }
-        .onChange(of: range) { invalidate() }
-        .onChange(of: quality) { invalidate() }
-        .onChange(of: protect) { invalidate() }
-        .onChange(of: password) { invalidate() }
-        .onChange(of: confirmation) { invalidate() }
-        .onChange(of: format) { invalidate() }
+        .onChange(of: settings) { invalidate() }
         .alert(
             "Organize & Export",
             isPresented: Binding(get: { session.error != nil }, set: { if !$0 { session.error = nil } })
@@ -411,45 +411,45 @@ struct BookPanel: View {
                 Text("To document \(book.side == 0 ? "B" : "A")").foregroundStyle(.secondary)
                 Button("Copy") { transfer(false) }
                 Button("Move") { transfer(true) }.disabled(book.pages.count == 1)
-                Text(range.isEmpty ? "Selected page" : "Entered range").font(.caption)
+                Text(settings.range.isEmpty ? "Selected page" : "Entered range").font(.caption)
             }
         }
     }
 
     private var output: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Output", selection: $format) {
+            Picker("Output", selection: $settings.format) {
                 ForEach(["PDF", "PNG", "JPEG"], id: \.self) { Text($0) }
             }.pickerStyle(.segmented)
-            TextField("All pages, or 1, 3-5", text: $range)
+            TextField("All pages, or 1, 3-5", text: $settings.range)
             Text(indices.map { "\($0.count) of \(book.pages.count) pages" } ?? "Invalid range").font(.caption)
             if let indices, !book.exportSuffix(for: indices).isEmpty {
                 Label("Draft · Required fields left blank", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).font(.caption)
             }
-            if format == "PDF" {
-                Picker("Quality", selection: $quality) {
+            if settings.isPDF {
+                Picker("Quality", selection: $settings.quality) {
                     ForEach(Quality.allCases, id: \.self) { Text($0.rawValue) }
                 }
-                Toggle("Require password · AES-256", isOn: $protect)
-                if protect {
-                    SecureField("8–100 ASCII characters", text: $password)
-                    SecureField("Confirm password", text: $confirmation)
+                Toggle("Require password · AES-256", isOn: $settings.protect)
+                if settings.protect {
+                    SecureField("8–100 ASCII characters", text: $settings.password)
+                    SecureField("Confirm password", text: $settings.confirmation)
                 }
                 Text("Reduced quality may blur images. Text stays selectable.").font(.caption).foregroundStyle(
                     .secondary)
             } else {
-                Picker("Resolution", selection: $dpi) {
+                Picker("Resolution", selection: $settings.dpi) {
                     ForEach([72, 144, 300], id: \.self) { Text("\($0) dpi") }
                 }
-                if format == "JPEG" { Slider(value: $jpeg, in: 0.2...1) { Text("Quality") } }
+                if settings.format == "JPEG" { Slider(value: $settings.jpeg, in: 0.2...1) { Text("Quality") } }
                 Text("One unencrypted image per page.").font(.caption)
             }
             Spacer()
             if let preview {
                 Image(decorative: preview.thumbnail, scale: 2).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: 175)
-                let label = preview.firstImageBytes == nil ? "PDF" : "First " + format
+                let label = preview.firstImageBytes == nil ? "PDF" : "First " + settings.format
                 Text(
                     label + " · "
                         + ByteCountFormatter.string(
@@ -457,7 +457,7 @@ struct BookPanel: View {
             }
             if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
             Button("Prepare Preview", action: prepare).disabled(indices?.isEmpty != false)
-            Button(format == "PDF" ? "Save New PDF…" : "Export Images…", action: save)
+            Button(settings.isPDF ? "Save New PDF…" : "Export Images…", action: save)
                 .buttonStyle(.borderedProminent).disabled(preview == nil)
         }
     }
@@ -489,7 +489,7 @@ struct BookPanel: View {
         perform { try session.book.change { action(&$0[selected]) } }
     }
     private func transfer(_ move: Bool) {
-        let selection = range.isEmpty ? IndexSet(integer: selected) : indices
+        let selection = settings.range.isEmpty ? IndexSet(integer: selected) : indices
         guard let selection else {
             session.error = BookError.selection.localizedDescription
             return
@@ -507,15 +507,15 @@ struct BookPanel: View {
     private func prepare() {
         guard !session.busy, let indices else { return }
         invalidate()
-        let encrypted = protect && format == "PDF"
-        if encrypted && (password.isEmpty || password != confirmation) {
+        let encrypted = settings.protect && settings.isPDF
+        if encrypted && (settings.password.isEmpty || settings.password != settings.confirmation) {
             session.error = BookError.password.localizedDescription
             return
         }
-        let secret = encrypted ? password : ""
-        let preset = format == "PDF" ? quality : .original
-        let resolution = format == "PDF" ? nil : dpi
-        let compression = format == "JPEG" ? jpeg : nil
+        let secret = encrypted ? settings.password : ""
+        let preset = settings.isPDF ? settings.quality : .original
+        let resolution = settings.isPDF ? nil : settings.dpi
+        let compression = settings.compression
         session.run("Preparing preview…") { book in
             try BookPreview(
                 book, indices: indices, quality: preset, password: secret, dpi: resolution, jpeg: compression)
@@ -525,7 +525,7 @@ struct BookPanel: View {
     private func save() {
         guard let preview, let indices else { return }
         let name = "Document-" + (book.side == 0 ? "A" : "B") + book.exportSuffix(for: indices)
-        if format == "PDF" {
+        if settings.isPDF {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = name + ".pdf"
             panel.allowedContentTypes = [.pdf]
@@ -541,8 +541,8 @@ struct BookPanel: View {
             panel.canCreateDirectories = true
             panel.prompt = "Export Images"
             guard panel.runModal() == .OK, let folder = panel.url else { return }
-            let quality = format == "JPEG" ? jpeg : nil
-            let resolution = dpi
+            let quality = settings.compression
+            let resolution = settings.dpi
             let output = folder.appendingPathComponent(name + "-" + UUID().uuidString.prefix(6))
             session.run("Exporting \(indices.count) images…") { _ in
                 let access = FileAccess(folder)

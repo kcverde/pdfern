@@ -26,9 +26,7 @@ struct RedactionProbe {
             ]
         }
         let copy = try RedactedPDF.build(source: bytes, draft: draft, version: UUID())
-        try PDFDestinationWriter.write(
-            to: folder.appendingPathComponent("copy.pdf"), original: source, verifyStaging: true
-        ) {
+        try PDFDestinationWriter.write(to: folder.appendingPathComponent("copy.pdf"), original: source) {
             try RasterVerifier.check(copy)
             return copy.bytes
         }

@@ -2162,7 +2162,7 @@ extension Editor {
             let original = url
             defer { exporting = false }
             try await Task.detached(priority: .userInitiated) {
-                try PDFDestinationWriter.write(to: destination, original: original, verifyStaging: true) {
+                try PDFDestinationWriter.write(to: destination, original: original) {
                     try RasterVerifier.check(copy)
                     return copy.bytes
                 }

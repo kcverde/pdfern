@@ -21,10 +21,20 @@ struct FieldMatch: Codable, Equatable {
 struct AutofillRequest: Identifiable {
     struct Source: Identifiable {
         let id: Int
-        let label: String
+        let origin: String
+        let lineNumber: Int
+        var label: String { "\(origin) · line \(lineNumber)" }
         let text: String
         let temporary: Bool
     }
+    struct SourceGroup: Identifiable {
+        let id: Int
+        let title: String
+        let temporary: Bool
+        let lines: [Source]
+        var ids: Set<Int> { Set(lines.map(\.id)) }
+    }
+
     struct Field {
         let id: Int
         let label: String
@@ -35,6 +45,7 @@ struct AutofillRequest: Identifiable {
     let id = UUID()
     let fields: [Field]
     let sources: [Source]
+    let sourceGroups: [SourceGroup]
     let partial: Bool
     static var deviceAvailable: Bool {
         if #available(macOS 26.0, *) { return SystemLanguageModel.default.isAvailable }
@@ -53,9 +64,11 @@ struct AutofillRequest: Identifiable {
     init(items: [ReviewItem], profile: Profile, referenceIDs: Set<UUID>, session: [ReferenceFile], note: String)
     {
         var inputs: [Source] = []
+        var groups: [SourceGroup] = []
         var truncated = false
         var budget = 3000
         func add(_ text: String, _ label: String, temporary: Bool = false) {
+            let start = inputs.count
             for (i, raw) in text.components(separatedBy: .newlines).enumerated() {
                 let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !line.isEmpty else { continue }
@@ -68,8 +81,11 @@ struct AutofillRequest: Identifiable {
                 budget -= snippet.count
                 inputs.append(
                     Source(
-                        id: inputs.count + 1, label: "\(label) · line \(i+1)", text: snippet,
-                        temporary: temporary))
+                        id: inputs.count + 1, origin: label, lineNumber: i + 1, text: snippet, temporary: temporary))
+            }
+            if inputs.count > start {
+                groups.append(SourceGroup(
+                    id: start + 1, title: label, temporary: temporary, lines: Array(inputs[start...])))
             }
         }
         add(profile.notes, "Profile notes")
@@ -80,6 +96,7 @@ struct AutofillRequest: Identifiable {
             }
         }
         sources = inputs
+        sourceGroups = groups
         let eligible = items.indices.filter { i in
             let item = items[i]
             guard !item.confirmed, !item.skipped, !item.manual, !Editor.excluded(item.label) else {
@@ -178,23 +195,16 @@ struct AutofillRequest: Identifiable {
             guard !raw.isEmpty, raw.count <= 200,
                 !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
                 Self.containsValue(raw, in: source.text),
-                !items[i].confirmed, !items[i].skipped, !items[i].manual
+                !items[i].confirmed, !items[i].skipped, !items[i].manual,
+                let value = items[i].verifiedValue(raw)
             else { continue }
-            let exact = raw
-            guard items[i].allows(exact) else { continue }
-            let value = items[i].formatted(exact)
-            if items[i].attribute == .birth, let mask = items[i].dateFormat,
-                FormDate.conversions(exact, mask: mask).count != 1
-            {
-                continue
-            }
             if LocalFacts.needsContext(source.text) { items[i].reviewOnly = true }
             if let same = items[i].candidates.firstIndex(where: {
                 $0.value.caseInsensitiveCompare(value) == .orderedSame
             }) {
                 // Corroboration does not lower the existing confidence or change source permissions.
                 if items[i].candidates[same].temporary == source.temporary
-                    && items[i].candidates[same].excerpt.contains(exact)
+                    && items[i].candidates[same].excerpt.contains(raw)
                 {
                     items[i].candidates[same].model = engine
                 }
@@ -232,26 +242,31 @@ extension ReviewItem {
         candidates.contains { $0.temporary && matches(input, answer: $0.value) }
     }
 
-    func allows(_ value: String) -> Bool {
+    func verifiedValue(_ value: String) -> String? {
+        let valid: Bool
         switch attribute {
-        case .email: return value.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) != nil
+        case .email: valid = value.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) != nil
         case .birth:
-            return !FormDate.conversions(value, mask: "YYYY-MM-DD").isEmpty
+            let dates = FormDate.conversions(value, mask: dateFormat ?? "YYYY-MM-DD")
+            // Without a mask, preserve the source wording for review. Never guess a conversion.
+            if dateFormat == nil { return dates.isEmpty ? nil : value }
+            return dates.count == 1 ? dates.first : nil
         case .phone:
-            return (7...15).contains(value.filter(\.isNumber).count)
+            valid = (7...15).contains(value.filter(\.isNumber).count)
                 && value.allSatisfy { $0.isNumber || "+()- .".contains($0) }
         case .postal, .region:
-            return value.range(
+            valid = value.range(
                 of: #"(?i)^(?:[a-z]{2} )?(?:[a-z0-9]{2,6}(?:[ -][a-z0-9]{2,4})?)$"#, options: .regularExpression
             ) != nil
                 && value.contains(where: \.isNumber)
         case .name, .given, .family, .city, .state, .country:
-            return value.contains(where: \.isLetter) && !value.contains(where: \.isNumber)
+            valid = value.contains(where: \.isLetter) && !value.contains(where: \.isNumber)
         case .plate:
-            return value.count <= 16 && value.contains(where: \.isNumber) && value.contains(where: \.isLetter)
+            valid = value.count <= 16 && value.contains(where: \.isNumber) && value.contains(where: \.isLetter)
                 && value.allSatisfy { $0.isLetter || $0.isNumber || " -".contains($0) }
-        case .street: return value.contains(where: \.isLetter) && value.contains(where: \.isNumber)
-        case nil: return !value.hasSuffix(":") && value.contains { $0.isLetter || $0.isNumber }
+        case .street: valid = value.contains(where: \.isLetter) && value.contains(where: \.isNumber)
+        case nil: valid = !value.hasSuffix(":") && value.contains { $0.isLetter || $0.isNumber }
         }
+        return valid ? value : nil
     }
 }
