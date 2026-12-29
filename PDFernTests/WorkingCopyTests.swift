@@ -927,6 +927,9 @@ extension WorkingCopyTests {
         XCTAssertEqual(saveAs.keyEquivalent, "s")
         XCTAssertEqual(saveAs.keyEquivalentModifierMask, [.command, .shift])
         XCTAssertEqual(file.item(withTitle: "Export…")?.keyEquivalent, "e")
+        let printItem = try XCTUnwrap(file.item(withTitle: "Print…"))
+        XCTAssertEqual(printItem.keyEquivalent, "p")
+        XCTAssertEqual(printItem.keyEquivalentModifierMask, [.command])
         XCTAssertEqual(tools.item(withTitle: "Sign…")?.keyEquivalentModifierMask, [.option, .command])
 
         let url = try sample()
@@ -973,6 +976,7 @@ extension WorkingCopyTests {
         try await waitForPreparation(try XCTUnwrap(second.editor))
         XCTAssertNotNil(second.saveSession)
         XCTAssertTrue(second.hasModalSheet)
+        XCTAssertFalse(workspace.canPrint)
         workspace.activate(first)
         XCTAssertTrue(workspace.active === second)
         second.saveSession = nil
@@ -986,6 +990,7 @@ extension WorkingCopyTests {
         workspace.activate(second)
         XCTAssertTrue(workspace.active === first)
         first.book = nil
+        XCTAssertTrue(workspace.canPrint)
         workspace.activate(second)
         XCTAssertTrue(workspace.active === second)
     }

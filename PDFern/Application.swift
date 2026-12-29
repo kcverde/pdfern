@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 // Block the window print action as well as a print shortcut routed to a nested PDFKit responder.
 private final class ReaderWindow: NSWindow {
     weak var workspace: ReadingWindow?
-    private var blocked: Bool { workspace?.available.contains { $0.view.blocksPrinting } == true }
+    private var blocked: Bool { workspace?.canPrint == false }
 
     override func printWindow(_ sender: Any?) {
         guard !blocked else { return }

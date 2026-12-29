@@ -21,6 +21,7 @@ Click a supported field or choose **Fill**, then type in the edit bar. **Add Tex
 | ⌘S · Save | Save pending changes to the encrypted local working copy. Autosave stays on. |
 | ⇧⌘S · Save As | Save a separate PDF, even before making edits. Choose a format, quality and optional password. |
 | ⇧⌘E · Export | Save all pages or a range as PNG or JPEG files in a new folder. |
+| ⌘P · Print | Choose **File → Print…** or click the printer icon to select a printer and page range. In split view, click the PDF you want to print first. |
 | ⌥⌘S · Sign | Prepare a signature for explicit approval. |
 | ⌘6 · Open Beside | Choose another PDF. Click a pane or its title to target it. Zoom independently, enable Sync scroll, or separate the windows again. |
 

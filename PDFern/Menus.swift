@@ -9,6 +9,7 @@ extension Application: NSMenuItemValidation {
         case save = "Save"
         case saveAs = "Save As…"
         case export = "Export…"
+        case printDocument = "Print…"
         case fill = "Fill Form"
         case review = "Review Answers"
         case sign = "Sign…"
@@ -42,6 +43,7 @@ extension Application: NSMenuItemValidation {
             case .review: "r"
             case .save, .saveAs, .sign: "s"
             case .export: "e"
+            case .printDocument: "p"
             case .autofill: "7"
             case .markup: "3"
             case .organize: "4"
@@ -111,6 +113,8 @@ extension Application: NSMenuItemValidation {
         file.addItem(.separator())
         add(file, "Close Window", "w", #selector(NSWindow.performClose(_:)))
         commands(file, [.save, .saveAs, .export])
+        file.addItem(.separator())
+        commands(file, [.printDocument])
         let edit = menu("Edit")
         add(edit, "Undo", "z", #selector(undo(_:)))
         add(edit, "Redo", "z", #selector(redo(_:)))
@@ -174,6 +178,7 @@ extension Application: NSMenuItemValidation {
         case .save:
             return reader.editor?.hasDraft == true && reader.editor?.exporting == false
         case .saveAs, .export: return reader.canSaveAs
+        case .printDocument: return current?.canPrint == true
         case .redact:
             return reader.editor != nil && reader.document.allowsCopying && reader.document.allowsPrinting
         case .review: return reader.editor?.review != nil && reader.editor?.hasRedactions == false
@@ -210,6 +215,7 @@ extension Application: NSMenuItemValidation {
         case .save: reader.editor?.saveWorkingCopy()
         case .saveAs: reader.saveAs()
         case .export: reader.saveAs(.png)
+        case .printDocument: current?.printDocument()
         case .fill:
             reader.editor?.inspector = nil
             if reader.editor?.showing == false { reader.editor?.toggle() }

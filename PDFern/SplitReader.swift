@@ -11,11 +11,17 @@ final class ReadingWindow {
     var split: (() -> Void)?
     var separate: (() -> Void)?
     var available: [Reader] { [primary] + [secondary].compactMap { $0 } }
+    var canPrint: Bool { !active.hasModalSheet && !available.contains { $0.view.blocksPrinting } }
     private var syncing = false
 
     init(_ reader: Reader) {
         primary = reader
         active = reader
+    }
+
+    func printDocument() {
+        guard canPrint else { return }
+        active.view.print(with: .shared, autoRotate: true, pageScaling: .pageScaleDownToFit)
     }
 
     func attach(_ other: Reader) {

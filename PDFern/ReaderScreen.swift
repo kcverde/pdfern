@@ -192,6 +192,10 @@ struct ReaderScreen: View {
                     reader.canSaveAs ? "Use Save As to save a separate PDF." :
                     "Editing and saving copies are unavailable for this document or its permissions.")
             }
+            if let workspace {
+                tool("Print (⌘P)", "printer", action: workspace.printDocument)
+                    .disabled(!workspace.canPrint)
+            }
             Button("Save As…", systemImage: "square.and.arrow.down") { reader.saveAs() }
                 .fixedSize().disabled(!reader.canSaveAs).help("Save a separate PDF (⇧⌘S)")
         }.padding(.horizontal, 14).frame(height: 46)

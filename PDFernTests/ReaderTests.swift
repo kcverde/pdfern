@@ -42,6 +42,29 @@ final class ReaderTests: XCTestCase {
         }
     }
 
+    func testPrintPermissionsInSplitView() throws {
+        let first = try multipage(2)
+        defer { first.close() }
+        let workspace = ReadingWindow(first)
+        XCTAssertTrue(workspace.canPrint)
+        let bytes = try XCTUnwrap(first.document.dataRepresentation(options: [
+            PDFDocumentWriteOption.ownerPasswordOption: "Owner-123",
+            PDFDocumentWriteOption.userPasswordOption: "Reader-123",
+            PDFDocumentWriteOption.accessPermissionsOption: 0,
+        ]))
+        let restricted = try XCTUnwrap(PDFDocument(data: bytes))
+        XCTAssertTrue(restricted.unlock(withPassword: "Reader-123"))
+        XCTAssertFalse(restricted.allowsPrinting)
+        let second = Reader(access: FileAccess(try fixture()), document: restricted)
+        defer { second.close() }
+        workspace.attach(second)
+        XCTAssertFalse(workspace.canPrint)
+        workspace.activate(first)
+        XCTAssertFalse(workspace.canPrint)
+        workspace.detach()
+        XCTAssertTrue(workspace.canPrint)
+    }
+
     func testNavigationAndLayout() throws {
         let reader = try multipage(10)
         defer { reader.close() }

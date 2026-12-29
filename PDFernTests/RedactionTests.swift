@@ -79,6 +79,8 @@ final class RedactionTests: XCTestCase {
         }
         XCTAssertTrue(hasGuide())
         XCTAssertTrue(reader.view.blockOutput?() == true)
+        let workspace = ReadingWindow(reader)
+        XCTAssertFalse(workspace.canPrint)
         XCTAssertFalse(reader.canSaveAs)
         reader.saveAs(.png)
         XCTAssertNil(reader.saveSession)
@@ -107,6 +109,7 @@ final class RedactionTests: XCTestCase {
         XCTAssertFalse(editor.approvedCopy(copy, approval: approval))
         XCTAssertFalse(editor.hasRedactions)
         XCTAssertFalse(hasGuide())
+        XCTAssertTrue(workspace.canPrint)
         editor.undo(redo: true)
         XCTAssertTrue(hasGuide())
         XCTAssertFalse(editor.approvedCopy(copy, approval: approval))

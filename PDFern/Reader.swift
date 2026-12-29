@@ -6,7 +6,7 @@ import PDFKit
 final class ReadingView: PDFView {
     var blockOutput: (() -> Bool)?
     var blocksPrinting: Bool {
-        if blockOutput?() == true { return true }
+        guard document?.allowsPrinting == true, blockOutput?() != true else { return true }
         guard let editor = (delegate as? Reader)?.editor else { return false }
         // Printing draws the live page, including edits and previews that a PDF export omits.
         if editor.hasProvisionalPreviews || editor.review?.items.contains(where: \.unfinished) == true {
