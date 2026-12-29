@@ -262,6 +262,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A8250611FFD0138F715A9F35 /* Build configuration list for PBXNativeTarget "PDFern" */;
 			buildPhases = (
+				4F36DCDC3D70CDDFC15053C8 /* Prepare development Info.plist */,
 				6649C6641144242DBC4778B5 /* Sources */,
 				4FE4C633A711FFBB2AF226F7 /* Resources */,
 			);
@@ -353,6 +354,29 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		4F36DCDC3D70CDDFC15053C8 /* Prepare development Info.plist */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/PDFern/Info.plist",
+			);
+			name = "Prepare development Info.plist";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Development.plist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/usr/bin/plutil -remove CFBundleDocumentTypes -o \"$SCRIPT_OUTPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_0\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		4E6926BD394FB6D1BF15069A /* Sources */ = {
@@ -457,7 +481,7 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 17;
 				HEADER_SEARCH_PATHS = "\"$(SRCROOT)/.build/toolchain/qpdf-12.4.3/include\"";
-				INFOPLIST_FILE = PDFern/Info.plist;
+				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/Development.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

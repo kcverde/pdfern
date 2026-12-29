@@ -21,7 +21,7 @@ fi
 [[ -f .build/toolchain/libqpdf.a && -f .build/toolchain/libjpeg.a ]] || ./Scripts/prepare-pdf-tools.sh
 
 # Verify the archive on every invocation and unpack into a fresh private staging area.
-run="$(mktemp -d "$PWD/.build/distribution.XXXXXX")"
+source Scripts/temporary-run.sh
 archive="$PWD/.build/toolchain/sparkle-2.11.0/Sparkle.tar.xz"
 mkdir -p "$(dirname "$archive")" "$run/vendor" "$run/output"
 if [[ ! -f "$archive" ]]; then
@@ -51,11 +51,11 @@ else
 fi
 [[ "$public" =~ ^[a-zA-Z0-9+/]{43}=$ ]] || exit 1
 xcodebuild -project PDFern.xcodeproj -scheme PDFern -configuration Release \
-  -destination 'platform=macOS' -derivedDataPath .build/Distribution CODE_SIGNING_ALLOWED=NO \
+  -destination 'platform=macOS' -derivedDataPath "$run/DerivedData" CODE_SIGNING_ALLOWED=NO \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS=SIGNED_UPDATES FRAMEWORK_SEARCH_PATHS="$run/vendor" \
   LD_RUNPATH_SEARCH_PATHS='@executable_path/../Frameworks' build
 app="$run/PDFern.app"
-ditto .build/Distribution/Build/Products/Release/PDFern.app "$app"
+ditto "$run/DerivedData/Build/Products/Release/PDFern.app" "$app"
 framework="$app/Contents/Frameworks/Sparkle.framework"
 ditto "$run/vendor/Sparkle.framework" "$framework"
 cp "$run/vendor/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
@@ -90,7 +90,7 @@ done
 
 notarize() {
   xcrun notarytool submit "$1" --keychain-profile "$PDFERN_NOTARY_PROFILE" --wait --output-format plist > "$2"
-  [[ "$(plutil -extract status raw "$2")" == Accepted ]] || { echo "Check $2" >&2; exit 1; }
+  [[ "$(plutil -extract status raw "$2")" == Accepted ]] || { plutil -p "$2" >&2; exit 1; }
 }
 if $live; then
   ditto -c -k --keepParent "$app" "$run/submission.zip"
@@ -101,10 +101,12 @@ if $live; then
 fi
 out="$run/output"
 ditto -c -k --keepParent "$app" "$out/PDFern-$version.zip"
+# Sparkle caches entire extracted apps. Isolate only this tool's cache.
+mkdir -p "$run/home/Library/Caches"
 if $live; then
-  "$bin/generate_appcast" --account com.kverde.PDFern --download-url-prefix "$base" "$out"
+  CFFIXED_USER_HOME="$run/home" "$bin/generate_appcast" --account com.kverde.PDFern --download-url-prefix "$base" "$out"
 else
-  printf '%s\n' "$seed" | "$bin/generate_appcast" --ed-key-file - --download-url-prefix "$base" "$out"
+  printf '%s\n' "$seed" | CFFIXED_USER_HOME="$run/home" "$bin/generate_appcast" --ed-key-file - --download-url-prefix "$base" "$out"
   unset seed
 fi
 xcrun swift -module-cache-path .build/modules Scripts/verify-update.swift "$run"
@@ -119,7 +121,10 @@ if $live; then
   xcrun stapler staple "$image"
   xcrun stapler validate "$image"
   hdiutil verify -quiet "$image"
-  echo "Notarized artifacts for manual publication in $out"
+  mkdir -p release/notarized
+  destination="$(mktemp -d "$PWD/release/notarized/PDFern-$version.XXXXXX")"
+  mv "$image" "$out/PDFern-$version.zip" "$out/appcast.xml" "$destination/"
+  echo "Notarized artifacts for manual publication in $destination"
 else
-  echo "Local rehearsal only. Do not distribute files in $out"
+  echo "Local rehearsal only. Temporary artifacts will be removed."
 fi

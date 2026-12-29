@@ -18,6 +18,14 @@ targets:
       - Native
       - path: Design/PDFern.png
         buildPhase: resources
+    preBuildScripts:
+      - name: Prepare development Info.plist
+        inputFiles:
+          - $(SRCROOT)/PDFern/Info.plist
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/Development.plist
+        script: |
+          /usr/bin/plutil -remove CFBundleDocumentTypes -o "$SCRIPT_OUTPUT_FILE_0" "$SCRIPT_INPUT_FILE_0"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kverde.PDFern
@@ -30,6 +38,8 @@ targets:
         HEADER_SEARCH_PATHS: '"$(SRCROOT)/.build/toolchain/qpdf-12.4.3/include"'
         OTHER_LDFLAGS: '"$(SRCROOT)/.build/toolchain/libqpdf.a" "$(SRCROOT)/.build/toolchain/libjpeg.a" -lz -lc++'
       configs:
+        Debug:
+          INFOPLIST_FILE: $(DERIVED_FILE_DIR)/Development.plist
         Release:
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
   PDFernTests:

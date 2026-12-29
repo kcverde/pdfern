@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
-run="$(mktemp -d "$PWD/.build/working-copy.XXXXXX")"
-echo "$run"
+reports="$PWD/.build"
+source Scripts/temporary-run.sh
 swiftc -module-cache-path .build/modules PDFern/{WorkingCopy,Markup,RecentStore,Profiles,Autofill,FormDate,Signature,Export,PDFKitOutput,BlankField,Recognition}.swift Experiments/WorkingCopyProbe.swift -o "$run/probe"
 "$run/probe" "$run"
 cd "$run"
@@ -36,3 +36,6 @@ for kind in ['editable','flat']:
     assert 'Maya Chen' in text and 'ABC 123' in text
 print('Independent PDF checks passed')
 PY
+results="$(mktemp -d "$reports/working-copy.XXXXXX")"
+mv *.pdf *.png *.txt *.pgm *.json "$results/"
+echo "Synthetic results in $results"

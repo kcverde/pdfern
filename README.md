@@ -30,10 +30,10 @@ Use Xcode with the macOS 26 SDK or newer and either CMake 3.31 or `uv`. Run thes
 
 ```sh
 ./Scripts/build-reader.sh
-open release/PDFern-0.7.8.dmg
+./Scripts/check-installers.sh --standard
 ```
 
-[Running tests](Docs/Guide.md#running-tests) · [Distribution](Docs/Distribution.md)
+Open the DMG path printed by the build. [Running tests](Docs/Guide.md#running-tests) · [Distribution and Finder cleanup](Docs/Distribution.md#artifact-retention-and-finder)
 
 ## License
 

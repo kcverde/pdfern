@@ -86,10 +86,13 @@ Each run gets an isolated folder under .build. The checks assert independent ext
 [NorthbankProbe.swift](../Experiments/NorthbankProbe.swift) reads the [fillable sample](../Reference/Northbank-Form.pdf) and the [scan](../Reference/Northbank-Scan.pdf). The samples share the same visible content. The first has eight text widgets plus two printed signature and date lines. The second is one raster image without a text layer.
 
 ```sh
-run_dir="$(mktemp -d)"
-swiftc Experiments/NorthbankProbe.swift -o "$run_dir/probe" &&
-  "$run_dir/probe" "$run_dir" &&
-  qpdf --check "$run_dir/filled.pdf"
+(
+  set -euo pipefail
+  source Scripts/temporary-run.sh
+  swiftc Experiments/NorthbankProbe.swift -o "$run/probe"
+  "$run/probe" "$run"
+  qpdf --check "$run/filled.pdf"
+)
 ```
 
 **Next compatibility cases.** Test repeated multi-page widgets, radio groups and checkboxes whose on-value differs from /Yes. Reopen in Preview and another engine. Measure 90° rotated and cropped bilingual pages containing both vector text and a scanned region. Preserve the native text while OCRing the image region. Compare a freshly opened scan against the generated in-memory object used by PDFProbe. For redaction work, test crop-clipped 300 dpi Core Graphics rendering and guard against off-page pixels. The single-line Helvetica and thumbnail shortcuts in the experiments are for fixtures only.

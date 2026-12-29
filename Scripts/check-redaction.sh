@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
-run="$(mktemp -d "$PWD/.build/redaction.XXXXXX")"
-echo "$run"
+reports="$PWD/.build"
+source Scripts/temporary-run.sh
 python="${PYTHON:-python3}"
 "$python" Experiments/redaction_cases.py make "$run"
 qpdf --check "$run/trial.pdf"
@@ -19,3 +19,6 @@ pdftotext -nopgbrk "$run/copy.pdf" "$run/text.txt"
 pdfimages -png "$run/copy.pdf" "$run/image"
 pdftoppm -r 216 -png "$run/copy.pdf" "$run/render"
 "$python" Experiments/redaction_cases.py verify "$run"
+results="$(mktemp -d "$reports/redaction.XXXXXX")"
+mv "$run"/*.pdf "$run"/*.png "$run"/*.txt "$run"/*.json "$results/"
+echo "Synthetic results in $results"

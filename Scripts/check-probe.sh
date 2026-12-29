@@ -6,10 +6,10 @@ for tool in swiftc qpdf pdftotext pdftoppm pdfimages; do
   command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
 done
 mkdir -p .build
-run_dir="$(mktemp -d "$PWD/.build/probe.XXXXXX")"
-echo "Synthetic test output in $run_dir"
-swiftc Experiments/PDFProbe.swift -o "$run_dir/probe"
-cd "$run_dir"
+reports="$PWD/.build"
+source Scripts/temporary-run.sh
+swiftc Experiments/PDFProbe.swift -o "$run/probe"
+cd "$run"
 ./probe
 for name in source scan burn clean explicit search; do
   qpdf --check "$name.pdf" >/dev/null
@@ -30,5 +30,8 @@ else
   echo "PDFKit automatic OCR write did not produce an extractable reference."
 fi
 pdfimages -png clean.pdf clean-image
+results="$(mktemp -d "$reports/probe.XXXXXX")"
+mv *.pdf *.png *.txt "$results/"
+echo "Synthetic results in $results"
 echo "Control checks passed. Inspect clean-image-000.png and compare burn.png with burn.txt."
 echo "This experiment does not certify secure redaction."
