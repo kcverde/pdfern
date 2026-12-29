@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ReaderScreen: View {
     @Bindable var reader: Reader
-    let recents: () -> Void
     let choose: () -> Void
     var workspace: ReadingWindow? = nil
     @Environment(\.colorSchemeContrast) private var contrast
@@ -13,8 +12,10 @@ struct ReaderScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
-                controls
-                controls.labelStyle(.iconOnly)
+                controls()
+                controls().labelStyle(.titleOnly)
+                controls(compact: true).labelStyle(.titleOnly)
+                controls(compact: true).labelStyle(.iconOnly).controlSize(.small)
             }
             if let editor = reader.editor, editor.showing || editor.hasDraft {
                 EditBar(editor: editor)
@@ -98,35 +99,45 @@ struct ReaderScreen: View {
             .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private var controls: some View {
-        HStack(spacing: 5) {
-            tool("Recent Documents", "clock", action: recents)
-            tool("Open PDF (⌘O)", "folder", action: choose)
-            Divider().frame(height: 18)
+    private func controls(compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 3 : 5) {
+            if !compact {
+                tool("Open PDF (⌘O)", "folder", action: choose)
+                Divider().frame(height: 18)
+            }
             tool("Thumbnails (⌘1)", "sidebar.left", active: reader.panel == .pages, action: reader.togglePages)
             Spacer()
-            tool("Previous Page", "chevron.up") { reader.view.goToPreviousPage(nil) }
-                .disabled(!reader.hasPrevious)
-            TextField("Page", text: $number)
-                .textFieldStyle(.roundedBorder).multilineTextAlignment(.center)
-                .frame(width: 56).focused($editingPage).accessibilityLabel("Page number")
-                .onExitCommand {
-                    editingPage = false
-                    number = String(reader.pageNumber)
-                    reader.view.window?.makeFirstResponder(reader.view)
-                }
-                .onSubmit {
-                    if let target = Int(number.trimmingCharacters(in: .whitespaces)) { reader.go(to: target) }
-                    number = String(reader.pageNumber)
-                    editingPage = false
-                    reader.view.window?.makeFirstResponder(reader.view)
-                }
-            Text("of \(reader.document.pageCount)").foregroundStyle(.secondary).monospacedDigit()
-            tool("Next Page", "chevron.down") { reader.view.goToNextPage(nil) }
-                .disabled(!reader.hasNext)
-            Divider().frame(height: 18).padding(.horizontal, 4)
-            tool("Zoom Out", "minus.magnifyingglass") { reader.view.zoomOut(nil) }
+            if reader.document.pageCount > 1 {
+                tool("Previous Page", "chevron.up") { reader.view.goToPreviousPage(nil) }
+                    .disabled(!reader.hasPrevious)
+                TextField("Page", text: $number)
+                    .textFieldStyle(.roundedBorder).multilineTextAlignment(.center)
+                    .frame(width: compact ? 44 : 56).focused($editingPage).accessibilityLabel("Page number")
+                    .onExitCommand {
+                        editingPage = false
+                        number = String(reader.pageNumber)
+                        reader.view.window?.makeFirstResponder(reader.view)
+                    }
+                    .onSubmit {
+                        if let target = Int(number.trimmingCharacters(in: .whitespaces)) { reader.go(to: target) }
+                        number = String(reader.pageNumber)
+                        editingPage = false
+                        reader.view.window?.makeFirstResponder(reader.view)
+                    }
+                Text("of \(reader.document.pageCount)").foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                tool("Next Page", "chevron.down") { reader.view.goToNextPage(nil) }
+                    .disabled(!reader.hasNext)
+                Divider().frame(height: 18).padding(.horizontal, 4)
+            }
+            if !compact {
+                tool("Zoom Out", "minus.magnifyingglass") { reader.view.zoomOut(nil) }
+            }
             Menu {
+                if compact {
+                    Button("Zoom In") { reader.view.zoomIn(nil) }
+                    Button("Zoom Out") { reader.view.zoomOut(nil) }
+                    Divider()
+                }
                 Button("Fit Page") { reader.fitPage() }
                 Button("Fit Width", action: reader.fitWidth)
                 Divider()
@@ -141,7 +152,9 @@ struct ReaderScreen: View {
             }
             .menuStyle(.borderlessButton).frame(width: 64).help("Zoom").accessibilityLabel("Zoom")
             .accessibilityValue("\(reader.zoom) percent")
-            tool("Zoom In", "plus.magnifyingglass") { reader.view.zoomIn(nil) }
+            if !compact {
+                tool("Zoom In", "plus.magnifyingglass") { reader.view.zoomIn(nil) }
+            }
             Spacer()
             Menu {
                 Picker("Page Layout", selection: $reader.mode) {
@@ -162,8 +175,6 @@ struct ReaderScreen: View {
             }
             Menu {
                 if let editor = reader.editor {
-                    Button("Redact…", systemImage: "rectangle.dashed") { editor.openInspector(.redact) }
-                        .disabled(!reader.document.allowsCopying || !reader.document.allowsPrinting)
                     Button("Markup…", systemImage: "pencil.tip") { editor.openInspector(.markup) }
                         .disabled(editor.hasRedactions)
                     Button("Organize & Export…", systemImage: "rectangle.grid.2x2") {
@@ -182,6 +193,12 @@ struct ReaderScreen: View {
                         if workspace.secondary == nil { workspace.split?() } else { workspace.separate?() }
                     }
                 }
+                if let editor = reader.editor {
+                    Divider()
+                    Button(Application.Command.redact.rawValue, systemImage: "rectangle.dashed") {
+                        editor.openInspector(.redact)
+                    }.disabled(!reader.document.allowsCopying || !reader.document.allowsPrinting)
+                }
             } label: {
                 Label("Tools", systemImage: "wrench.and.screwdriver")
             }.fixedSize()
@@ -189,16 +206,16 @@ struct ReaderScreen: View {
                 EditTools(editor: editor)
             } else {
                 Label("Read Only", systemImage: "lock").font(.callout).help(
-                    reader.canSaveAs ? "Use Save As to save a separate PDF." :
+                    reader.canSaveAs ? "Use Save PDF Copy to create a separate PDF." :
                     "Editing and saving copies are unavailable for this document or its permissions.")
             }
             if let workspace {
                 tool("Print (⌘P)", "printer", action: workspace.printDocument)
                     .disabled(!workspace.canPrint)
             }
-            Button("Save As…", systemImage: "square.and.arrow.down") { reader.saveAs() }
+            Button("Save PDF Copy…", systemImage: "square.and.arrow.down") { reader.saveAs() }
                 .fixedSize().disabled(!reader.canSaveAs).help("Save a separate PDF (⇧⌘S)")
-        }.padding(.horizontal, 14).frame(height: 46)
+        }.padding(.horizontal, compact ? 8 : 14).frame(height: 46)
     }
 }
 

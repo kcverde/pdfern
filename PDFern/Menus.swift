@@ -6,15 +6,15 @@ import AppKit
 
 extension Application: NSMenuItemValidation {
     enum Command: String, CaseIterable {
-        case save = "Save"
-        case saveAs = "Save As…"
-        case export = "Export…"
+        case save = "Save Draft"
+        case saveAs = "Save PDF Copy…"
+        case export = "Export Images…"
         case printDocument = "Print…"
         case fill = "Fill Form"
         case review = "Review Answers"
         case sign = "Sign…"
         case autofill = "Autofill…"
-        case redact = "Redact…"
+        case redact = "Redact (Experimental)…"
         case markup = "Markup"
         case organize = "Organize & Export…"
         case ask = "Ask PDF"
@@ -132,11 +132,13 @@ extension Application: NSMenuItemValidation {
         add(view, "Enter Full Screen", "f", #selector(NSWindow.toggleFullScreen(_:)))
         view.items.last?.keyEquivalentModifierMask = [.control, .command]
         let tools = menu("Tools")
-        commands(tools, [.fill, .autofill, .review, .sign])
+        commands(tools, [.markup, .fill, .autofill, .review, .sign])
         tools.addItem(.separator())
-        commands(tools, [.markup, .organize, .redact, .ask])
+        commands(tools, [.organize, .ask])
         tools.addItem(.separator())
         commands(tools, [.compare, .separate])
+        tools.addItem(.separator())
+        commands(tools, [.redact])
         let go = menu("Go")
         commands(go, [.back, .forward, .previous, .next, .first, .last])
         let window = menu("Window")

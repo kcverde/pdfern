@@ -252,7 +252,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentView = NSHostingView(
             rootView: DropZone(open: open) {
                 ReaderScreen(
-                    reader: workspace.active, recents: self.showRecents, choose: self.choosePDF,
+                    reader: workspace.active, choose: self.choosePDF,
                     workspace: workspace)
             })
     }
@@ -359,19 +359,19 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editor.finish()
         if editor.flush() { return true }
         let alert = NSAlert()
-        alert.messageText = "The working copy couldn’t be saved"
+        alert.messageText = "The draft couldn’t be saved"
         if editor.saveConflict {
             alert.informativeText = CopyError.draftConflict.localizedDescription
         } else if editor.hasRedactions {
             alert.informativeText = "Keep this window open to retry saving the pending regions. Ordinary export is disabled."
         } else if editor.overflow {
-            alert.informativeText = "Retry saving the working copy or shorten the overflowing text before using Save As."
+            alert.informativeText = "Retry saving the draft or shorten the overflowing text before saving a PDF copy."
         } else {
             alert.informativeText = "Keep this window open to retry or save a separate PDF."
         }
         alert.addButton(withTitle: "Keep Open")
         alert.addButton(withTitle: "Retry").isEnabled = !editor.saveConflict
-        alert.addButton(withTitle: "Save As…").isEnabled = reader.canSaveAs
+        alert.addButton(withTitle: "Save PDF Copy…").isEnabled = reader.canSaveAs
         let discard = alert.addButton(withTitle: "Close Without Saving")
         discard.hasDestructiveAction = true
         switch alert.runModal() {

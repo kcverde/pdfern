@@ -8,7 +8,7 @@ struct MarkupPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Picker("Tool", selection: $editor.markTool) {
-                    ForEach(PageMark.Tool.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(PageMark.Tool.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.onChange(of: editor.markTool) { if editor.markTool != .select { editor.clearDrawing() } }
                 Picker("Color", selection: $editor.markInk) {
                     ForEach(PageMark.Ink.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
@@ -27,7 +27,7 @@ struct MarkupPanel: View {
                 }
                 Divider()
                 if let mark = editor.selectedMark {
-                    Text("\(mark.tool.rawValue) · Page \(mark.page+1)").font(.headline)
+                    Text("\(mark.tool.title) · Page \(mark.page+1)").font(.headline)
                     if mark.tool.needsText {
                         TextField("Edit text", text: $editor.markText)
                     }
@@ -51,7 +51,7 @@ struct MarkupPanel: View {
                     .foregroundStyle(.secondary).font(.callout)
                 Button("Open Redact…") { editor.openInspector(.redact) }
                 ForEach(editor.marks) { mark in
-                    Button("Page \(mark.page+1) · \(mark.tool.rawValue)") { editor.chooseMark(mark) }
+                    Button("Page \(mark.page+1) · \(mark.tool.title)") { editor.chooseMark(mark) }
                 }
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
         }

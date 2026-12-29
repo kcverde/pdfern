@@ -1072,7 +1072,7 @@ final class ProfileTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
         window.orderFront(nil)
         defer {
             window.close()

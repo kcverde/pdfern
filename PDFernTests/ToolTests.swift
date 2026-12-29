@@ -323,7 +323,7 @@ final class ToolTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
         window.makeKeyAndOrderFront(nil)
         defer {
             window.close()
@@ -432,6 +432,48 @@ final class ToolTests: XCTestCase {
             XCTAssertEqual(rep.pixelsWide, 1224)
             XCTAssertEqual(rep.pixelsHigh, 1584)
         }
+    }
+
+    func testSelectionMenuMarksOriginalTextWithoutOpeningInspector() async throws {
+        let url = try sample()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = SymmetricKey(size: .bits256)
+        let reader = Reader(access: FileAccess(url), document: try Application.load(url))
+        defer { reader.close() }
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let selection = try XCTUnwrap(reader.document.findString("Annual", withOptions: []).first)
+        reader.view.currentSelection = selection
+        XCTAssertNil(reader.view.menu(for: event)?.item(withTitle: "Highlight"))
+        let editor = try Editor(url: url, view: reader.view, store: DraftStore(url: url, root: root) { _ in key })
+        reader.editor = editor
+        let menu = try XCTUnwrap(reader.view.menu(for: event))
+        for tool in [PageMark.Tool.highlight, .underline, .strike] {
+            reader.view.currentSelection = selection
+            let item = try XCTUnwrap(menu.item(withTitle: tool.title))
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+            if tool == .highlight {
+                XCTAssertTrue(editor.preparing)
+                reader.view.clearSelection()
+                let deadline = ContinuousClock.now + .seconds(10)
+                while editor.preparing && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            XCTAssertNil(editor.inspector)
+            XCTAssertEqual(editor.marks.map(\.tool), [tool])
+            editor.undo()
+            XCTAssertTrue(editor.marks.isEmpty)
+        }
+        editor.openInspector(.redact)
+        editor.replaceRegions([RedactionRegion(page: 0, bounds: CGRect(x: 35, y: 50, width: 100, height: 15))])
+        editor.closeInspector()
+        reader.view.currentSelection = selection
+        XCTAssertNil(reader.view.menu(for: event)?.item(withTitle: "Highlight"))
+        let stale = try XCTUnwrap(menu.item(withTitle: "Highlight"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(stale.action), to: stale.target, from: stale))
+        XCTAssertTrue(editor.marks.isEmpty)
+        XCTAssertTrue(editor.flush())
     }
 
     func testMarkupDraftAndExport() throws {

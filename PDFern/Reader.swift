@@ -88,15 +88,35 @@ final class ReadingView: PDFView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard document?.allowsCopying == true, currentSelection != nil else { return nil }
+        guard document?.allowsCopying == true, let selection = currentSelection else { return nil }
         let menu = NSMenu()
         menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
+        if (delegate as? Reader)?.editor?.canMarkSelection == true,
+            selection.pages.allSatisfy({ $0.rotation == 0 })
+        {
+            menu.addItem(.separator())
+            for tool in [PageMark.Tool.highlight, .underline, .strike] {
+                let item = menu.addItem(
+                    withTitle: tool.title, action: #selector(markSelectedText(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = (selection, tool)
+            }
+        }
         if blockOutput?() != true, askSelection != nil {
+            menu.addItem(.separator())
             menu.addItem(
                 withTitle: "Ask About Selection…", action: #selector(askSelectedText), keyEquivalent: ""
             ).target = self
         }
         return menu
+    }
+
+    @objc private func markSelectedText(_ sender: NSMenuItem) {
+        guard let reader = delegate as? Reader, !reader.hasModalSheet,
+            let (selection, tool) = sender.representedObject as? (PDFSelection, PageMark.Tool)
+        else { return }
+        activatePane?()
+        reader.editor?.markSelection(selection, with: tool)
     }
 
     override func copy(_ sender: Any?) {

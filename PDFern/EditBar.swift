@@ -10,7 +10,7 @@ struct EditBar: View {
             Divider()
             HStack(spacing: 12) {
                 if editor.showing {
-                    Button("Add Text", systemImage: "textformat.badge.plus", action: editor.place)
+                    Button("Add Text", action: editor.place)
                         .tint(editor.placing ? Color.accentColor : nil)
                     if let target = editor.target {
                         if case .field(let name) = target {
@@ -56,27 +56,26 @@ struct EditBar: View {
                 if editor.hasRedactions {
                     Button("Review \(editor.pendingRegionLabel)") { editor.openInspector(.redact) }
                 } else if let review = editor.review {
-                    let count = review.pending.count
-                    Button(count == 0 ? "Reviewed" : "Review (\(count))", systemImage: "checklist") {
+                    Button(review.pending.isEmpty ? "Reviewed" : "Review", systemImage: "checklist") {
                         editor.openInspector(.review)
                     }.help("Review saved answers (⇧⌘R)")
                 }
                 if editor.saveConflict {
                     Button("Review Conflict") { editor.message = CopyError.draftConflict.localizedDescription }
                 } else if editor.saveFailed {
-                    Button("Retry Save") { editor.flush() }
+                    Button("Retry Save Draft") { editor.flush() }
                 }
                 if !editor.hasRedactions && editor.draft?.signatureRemoved == true {
                     Button("Sign again") { editor.openInspector(.sign) }.foregroundStyle(.orange)
                 }
                 Text(editor.status).font(.callout).foregroundStyle(editor.saveFailed ? Color.red : .secondary)
                 Menu {
-                    Button("Discard Working Copy…", role: .destructive) { confirmingDiscard = true }
+                    Button("Discard Draft…", role: .destructive) { confirmingDiscard = true }
                         .disabled(!editor.hasDraft || editor.exporting)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
-                .menuStyle(.borderlessButton).frame(width: 32).accessibilityLabel("Working copy options")
+                .menuStyle(.borderlessButton).frame(width: 32).accessibilityLabel("Draft options")
             }.padding(.horizontal, 16).frame(height: 42)
             if let warning = editor.signatureWarning {
                 Label(warning, systemImage: "exclamationmark.triangle")
@@ -87,9 +86,9 @@ struct EditBar: View {
                     .foregroundStyle(.orange).padding(.bottom, 8)
             }
         }
-        .confirmationDialog("Discard this working copy and its undo history?", isPresented: $confirmingDiscard)
+        .confirmationDialog("Discard this draft and its undo history?", isPresented: $confirmingDiscard)
         {
-            Button("Discard Working Copy", role: .destructive) {
+            Button("Discard Draft", role: .destructive) {
                 do { try editor.discard() } catch { editor.message = error.localizedDescription }
             }
         } message: {
@@ -116,7 +115,7 @@ struct EditTools: View {
             .help(editor.review == nil ? "Suggest answers from a profile (⌘7)" : "Review Autofill answers (⌘7)")
             .disabled(editor.hasRedactions)
         Button("Sign", systemImage: "signature") { editor.openInspector(.sign) }
-            .labelStyle(.iconOnly).accessibilityLabel("Sign document").help("Sign document (⌥⌘S)").disabled(
+            .accessibilityLabel("Sign document").help("Sign document (⌥⌘S)").disabled(
                 editor.hasRedactions)
             .alert(
                 "PDFern",

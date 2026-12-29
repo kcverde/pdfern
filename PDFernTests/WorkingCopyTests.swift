@@ -745,6 +745,29 @@ final class WorkingCopyTests: XCTestCase {
         XCTAssertEqual(try Application.load(output).pageCount, 1)
     }
 
+    func testMultipageToolbarFitsMinimumWindowWidth() async throws {
+        let url = try sample()
+        let pdf = try Application.load(url)
+        pdf.insert(PDFPage(), at: 1)
+        try XCTUnwrap(pdf.dataRepresentation()).write(to: url)
+        let reader = try open(url, store: store(url))
+        reader.scans = ScanIndex(url: url, frozen: nil, count: reader.document.pageCount)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}, workspace: ReadingWindow(reader)))
+        window.contentView = host
+        window.orderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        window.setContentSize(NSSize(width: 660, height: 720))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(host.bounds.width, 660)
+    }
+
     func testHostedReaderPageHitAndFormTraversal() async throws {
         let url = try sample()
         let reader = try open(url, store: store(url))
@@ -753,7 +776,7 @@ final class WorkingCopyTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
         window.orderFront(nil)
         defer {
             window.close()
@@ -885,6 +908,7 @@ extension WorkingCopyTests {
         reader.saveAs()
         try await waitForPreparation(editor)
         let initial = try XCTUnwrap(reader.saveSession)
+        XCTAssertEqual(editor.status, "Original unchanged")
         var settings = SaveSettings(initial)
         XCTAssertFalse(settings.protect)
         XCTAssertEqual(try initial.source.render(settings), original)
@@ -898,6 +922,7 @@ extension WorkingCopyTests {
         editor.saveWorkingCopy()
         XCTAssertNil(editor.target)
         XCTAssertFalse(editor.dirty)
+        XCTAssertEqual(editor.status, "Draft saved")
         XCTAssertEqual(try store.restore()?.0.answers.fields["fullName"], "Saved locally")
         reader.saveAs()
         let session = try XCTUnwrap(reader.saveSession)
@@ -922,11 +947,17 @@ extension WorkingCopyTests {
         let menu = try XCTUnwrap(NSApp.mainMenu)
         let file = try XCTUnwrap(menu.items.compactMap(\.submenu).first { $0.title == "File" })
         let tools = try XCTUnwrap(menu.items.compactMap(\.submenu).first { $0.title == "Tools" })
-        XCTAssertEqual(file.item(withTitle: "Save")?.keyEquivalentModifierMask, [.command])
-        let saveAs = try XCTUnwrap(file.item(withTitle: "Save As…"))
+        let saveDraft = try XCTUnwrap(file.item(withTitle: "Save Draft"))
+        XCTAssertEqual(saveDraft.keyEquivalent, "s")
+        XCTAssertEqual(saveDraft.keyEquivalentModifierMask, [.command])
+        let saveAs = try XCTUnwrap(file.item(withTitle: "Save PDF Copy…"))
         XCTAssertEqual(saveAs.keyEquivalent, "s")
         XCTAssertEqual(saveAs.keyEquivalentModifierMask, [.command, .shift])
-        XCTAssertEqual(file.item(withTitle: "Export…")?.keyEquivalent, "e")
+        let images = try XCTUnwrap(file.item(withTitle: "Export Images…"))
+        XCTAssertEqual(images.keyEquivalent, "e")
+        XCTAssertEqual(images.keyEquivalentModifierMask, [.command, .shift])
+        XCTAssertEqual(tools.items.first?.title, "Markup")
+        XCTAssertEqual(tools.items.last?.title, "Redact (Experimental)…")
         let printItem = try XCTUnwrap(file.item(withTitle: "Print…"))
         XCTAssertEqual(printItem.keyEquivalent, "p")
         XCTAssertEqual(printItem.keyEquivalentModifierMask, [.command])
@@ -943,7 +974,7 @@ extension WorkingCopyTests {
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 680), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
         window.makeKeyAndOrderFront(nil)
         defer {
             window.close()

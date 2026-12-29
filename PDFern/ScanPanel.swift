@@ -44,9 +44,11 @@ struct ScanPanel: View {
                     reader.editor?.templateNote = nil
                     if fields { reader.editor?.inspectFields(index) }
                 }
-            Picker("Language", selection: Binding(get: { scans.language }, set: reader.setLanguage)) {
-                ForEach(ScanLanguage.allCases, id: \.self) { Text($0.rawValue) }
-            }.disabled(fields)
+            if !fields {
+                Picker("Language", selection: Binding(get: { scans.language }, set: reader.setLanguage)) {
+                    ForEach(ScanLanguage.allCases, id: \.self) { Text($0.rawValue) }
+                }
+            }
             if scans.running {
                 HStack {
                     ProgressView().controlSize(.small)
@@ -145,57 +147,15 @@ private struct LayoutPanel: View {
                 if blanks.isEmpty {
                     Text("No empty boxes detected. You can add fields manually.").foregroundStyle(.secondary)
                 }
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(Array(blanks.enumerated()), id: \.element.id) { offset, field in
-                            Button {
-                                editor.fill(field, on: index)
-                            } label: {
-                                HStack {
-                                    Text("\(offset+1). \(field.role.rawValue)")
-                                    Spacer()
-                                    Image(systemName: "pencil")
-                                }.padding(7).background(
-                                    editor.chosen == field.id ? Color.accentColor.opacity(0.13) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 6)
-                                ).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(Array(blanks.enumerated()), id: \.element.id) { offset, field in
+                                fieldRow(field, at: offset)
+                            }
                         }
-                    }
-                }
-                if let i = blanks.firstIndex(where: { $0.id == editor.chosen }) {
-                    Divider()
-                    Picker(
-                        "Role",
-                        selection: Binding(
-                            get: { blanks[safe: i]?.role ?? .text },
-                            set: { role in
-                                update(i) { $0.role = role }
-                            })
-                    ) {
-                        ForEach(BlankField.Role.allCases, id: \.self) { Text($0.rawValue) }
-                    }
-                    Grid(alignment: .leading) {
-                        GridRow {
-                            adjust("Left", i, \.origin.x, scan.size.width)
-                            adjust("Bottom", i, \.origin.y, scan.size.height)
-                        }
-                        GridRow {
-                            adjust("Width", i, \.size.width, scan.size.width)
-                            adjust("Height", i, \.size.height, scan.size.height)
-                        }
-                    }
-                    HStack {
-                        Button("Move Up", systemImage: "arrow.up") { reorder(i, -1) }.disabled(i == 0)
-                            .labelStyle(.iconOnly)
-                        Button("Move Down", systemImage: "arrow.down") { reorder(i, 1) }.disabled(
-                            i + 1 == blanks.count
-                        ).labelStyle(.iconOnly)
-                        Spacer()
-                        let removesAnswer = editor.hasAutofillAnswer(blanks[i], on: index)
-                        Button(removesAnswer ? "Remove Field and Answer" : "Remove Field") {
-                            editor.changeLayout(blanks.filter { $0.id != editor.chosen }, on: index)
-                        }
+                    }.onChange(of: editor.chosen) {
+                        if let id = editor.chosen { proxy.scrollTo(id) }
                     }
                 }
                 Divider()
@@ -234,32 +194,85 @@ private struct LayoutPanel: View {
             }
     }
 
-    private func adjust(_ label: String, _ i: Int, _ key: WritableKeyPath<CGRect, CGFloat>, _ length: CGFloat)
-        -> some View
-    {
-        let value = Int((blanks[i].unit[keyPath: key] * length).rounded())
-        return Stepper("\(label) \(value)") {
-            update(i) { $0.unit[keyPath: key] += 1 / length }
-        } onDecrement: {
-            update(i) { $0.unit[keyPath: key] -= 1 / length }
+    private func fieldRow(_ field: BlankField, at offset: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                editor.fill(field, on: index)
+            } label: {
+                HStack {
+                    Text("\(offset+1). \(field.role.rawValue)")
+                    Spacer()
+                    Image(systemName: "pencil")
+                }.padding(7).background(
+                    editor.chosen == field.id ? Color.accentColor.opacity(0.13) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6)
+                ).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if editor.chosen == field.id {
+                DisclosureGroup("Adjust Field") {
+                    adjustments(field, at: offset)
+                }.padding(.horizontal, 6).padding(.bottom, 6)
+            }
+        }.id(field.id)
+    }
+
+    @ViewBuilder private func adjustments(_ field: BlankField, at i: Int) -> some View {
+        Picker(
+            "Role",
+            selection: Binding(
+                get: { field.role },
+                set: { role in
+                    update(field) { $0.role = role }
+                })
+        ) {
+            ForEach(BlankField.Role.allCases, id: \.self) { Text($0.rawValue) }
+        }
+        Grid(alignment: .leading) {
+            GridRow {
+                adjust("Left", field, \.origin.x, scan.size.width)
+                adjust("Bottom", field, \.origin.y, scan.size.height)
+            }
+            GridRow {
+                adjust("Width", field, \.size.width, scan.size.width)
+                adjust("Height", field, \.size.height, scan.size.height)
+            }
+        }
+        HStack(spacing: 4) {
+            Button("Move Up", systemImage: "arrow.up") { reorder(field, -1) }.disabled(i == 0)
+                .labelStyle(.iconOnly)
+            Button("Move Down", systemImage: "arrow.down") { reorder(field, 1) }.disabled(
+                i + 1 == blanks.count
+            ).labelStyle(.iconOnly)
+            Spacer()
+            let removesAnswer = editor.hasAutofillAnswer(field, on: index)
+            Button(removesAnswer ? "Remove Field and Answer" : "Remove Field") {
+                editor.changeLayout(blanks.filter { $0.id != field.id }, on: index)
+            }
         }
     }
 
-    private func reorder(_ i: Int, _ delta: Int) {
+    private func adjust(
+        _ label: String, _ field: BlankField, _ key: WritableKeyPath<CGRect, CGFloat>, _ length: CGFloat
+    ) -> some View {
+        let value = Int((field.unit[keyPath: key] * length).rounded())
+        return Stepper("\(label) \(value)") {
+            update(field) { $0.unit[keyPath: key] += 1 / length }
+        } onDecrement: {
+            update(field) { $0.unit[keyPath: key] -= 1 / length }
+        }
+    }
+
+    private func reorder(_ field: BlankField, _ delta: Int) {
         var items = blanks
-        guard items.indices.contains(i), items.indices.contains(i + delta) else { return }
+        guard let i = items.firstIndex(where: { $0.id == field.id }), items.indices.contains(i + delta) else { return }
         items.swapAt(i, i + delta)
         editor.changeLayout(items, on: index)
     }
 
-    private func update(_ i: Int, edit: (inout BlankField) -> Void) {
+    private func update(_ field: BlankField, edit: (inout BlankField) -> Void) {
         var items = blanks
-        guard items.indices.contains(i) else { return }
+        guard let i = items.firstIndex(where: { $0.id == field.id }) else { return }
         edit(&items[i])
         editor.changeLayout(items, on: index)
     }
-}
-
-extension Array {
-    fileprivate subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

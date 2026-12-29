@@ -13,6 +13,8 @@ struct PageMark: Codable, Equatable, Identifiable {
         case box = "Rectangle"
         case oval = "Oval"
         case pen = "Pen"
+        // Keep the original raw value in existing drafts.
+        var title: String { self == .strike ? "Strikethrough" : rawValue }
         var usesSelection: Bool { [.highlight, .underline, .strike].contains(self) }
         var needsText: Bool { self == .text || self == .note }
     }

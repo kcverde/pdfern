@@ -4,7 +4,7 @@
 
 ## Reading and editing
 
-Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Press ⌘R for Recents.
+Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Choose **File → Show Recents** (⌘R) to reopen a recent document. Page navigation appears for documents with more than one page. In narrow windows, use the zoom percentage menu to zoom in or out.
 
 Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses Apple Intelligence on supported Macs, checks suggestions against your selected sources and shows the evidence for review. The [interactive prototype](../Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 
@@ -12,15 +12,15 @@ Click a supported field or choose **Fill**, then type in the edit bar. **Add Tex
 
 | Shortcut | What to try |
 | --- | --- |
-| ⌘3 · Markup | Select text and apply a highlight, underline or strikeout. Drag for pen, arrows, lines and shapes. Click to place a note or text. Select a PDFern mark to move, resize, recolor or delete it. |
+| ⌘3 · Markup | Right-click selected text for **Highlight**, **Underline** or **Strikethrough**. Open Markup to change color or style. Drag for pen, arrows, lines and shapes. Click to place a note or text. Select a PDFern mark to move, resize, recolor or delete it. |
 | ⌘4 · Organize & Export | Add PDFs or images. Drag thumbnails or use Earlier and Later. Rotate, duplicate, delete, crop, insert a blank page or add a bookmark. Use a range like `1, 3-5` to extract pages. Copy or move pages between A and B to split or combine files. |
 | ⌘5 · Ask PDF | Search for local excerpts, or choose Apple Intelligence on supported Macs. Ask about a single-page selection or chosen pages. Click a source to return to its page. |
 | ⇧⌘F · Fill Form | Open the field editor. Use Tab and Shift-Tab to move between fields. |
 | ⌘7 · Autofill | Check detected fields, pick a profile and review suggested answers. |
 | ⇧⌘R · Review Answers | Jump between unresolved answers with ⌃⌘↑ and ⌃⌘↓. |
-| ⌘S · Save | Save pending changes to the encrypted local working copy. Autosave stays on. |
-| ⇧⌘S · Save As | Save a separate PDF, even before making edits. Choose a format, quality and optional password. |
-| ⇧⌘E · Export | Save all pages or a range as PNG or JPEG files in a new folder. |
+| ⌘S · Save Draft | Save changes to the encrypted draft on this Mac. Autosave stays on and the original PDF stays unchanged. |
+| ⇧⌘S · Save PDF Copy | Save a separate PDF, even before making edits. Choose a format, quality and optional password. |
+| ⇧⌘E · Export Images | Save all pages or a range as PNG or JPEG files in a new folder. |
 | ⌘P · Print | Choose **File → Print…** or click the printer icon to select a printer and page range. In split view, click the PDF you want to print first. |
 | ⌥⌘S · Sign | Prepare a signature for explicit approval. |
 | ⌘6 · Open Beside | Choose another PDF. Click a pane or its title to target it. Zoom independently, enable Sync scroll, or separate the windows again. |
@@ -33,13 +33,13 @@ For PDF output, choose Original, Balanced or Smaller. In the organizer, **Prepar
 
 ### Save a PDF without its opening password
 
-After unlocking a supported PDF with full permissions, choose **File → Save As…** (⇧⌘S). Re-enter the current password, uncheck **Require password to open the copy**, and choose **Choose Location…**. Save under a new name. The original stays encrypted and read-only. PDFern doesn’t store the password. To protect the copy, leave the box checked and enter and confirm a new password. Recognition and editing remain unavailable on the encrypted original.
+After unlocking a supported PDF with full permissions, choose **File → Save PDF Copy…** (⇧⌘S). Re-enter the current password, uncheck **Require password to open the copy**, and choose **Choose Location…**. Save under a new name. The original stays encrypted and read-only. PDFern doesn’t store the password. To protect the copy, leave the box checked and enter and confirm a new password. Recognition and editing remain unavailable on the encrypted original.
 
 ### Redact · synthetic evaluation only
 
 **Do not use this feature to release sensitive material.** The [independent security assessment](Redaction-assessment.md) is pending. The standard build supports staging and preview. To exercise the save step locally, run `./Scripts/build-reader.sh --evaluate-redaction` and open the evaluation DMG it prints. Both builds use the same local working copies.
 
-1. Open a fictional PDF and choose **Tools → Redact**. Select text and choose **Mark Selected Text**, draw a box, or press ⌘K in the panel to add one. Select a region in the list to move or resize it with the keyboard. Adding a region revokes any signature approval.
+1. Open a fictional PDF and choose **Tools → Redact (Experimental)…**. Select text and choose **Mark Selected Text**, draw a box, or press ⌘K in the panel to add one. Select a region in the list to move or resize it with the keyboard. Adding a region revokes any signature approval.
 2. **Find All** checks embedded text, annotations, field values and a fresh OCR pass over the visible pages. Check results individually with **Show**, **Mark** and **Skip**. The same text can appear twice. OCR marks entire lines. On supported Macs, **Suggest on This Page** uses Apple Intelligence locally. Both methods can miss sensitive content.
 3. **Preview All Pages** shows the rebuilt, image-only PDF. Check the visible content and edges of every mark. Tick each reviewed page before choosing **Approve & Save Test Copy** in the evaluation build. Use a new destination. Image-only files can grow and lose selectable text, forms, search and screen reader access to the text.
 4. Red outlines are pending marks. The original and encrypted working copy retain the underlying text. Ordinary export, printing and Ask are paused while marks remain. Remove the marks or discard the working copy to resume ordinary exports of the unredacted document. Older versions cannot open histories containing redaction marks.
@@ -69,7 +69,7 @@ For a quick test, paste “Maya Chen born April 18 1991” and “I live on Gard
    > I live at 42 Cedar Lane, Portland, OR 97205.
 
 2. Save the profile. Expand **Supporting documents and notes**. For a second address, enter “Street address: 18 Alder Road” in the one-off facts box. You can also add a reference PDF or image. Choose **Basic matching** to reproduce the rule-based example and click **Suggest Answers**.
-3. Expect six ready answers, a choice between two addresses and a missing license plate. Choose an address, enter a fictional plate and accept the ready answers. Only confirmed suggestions are included in exported copies. An unfinished draft export prompts for confirmation.
+3. Two answers need your attention, and six suggestions are ready to accept. Choose an address, enter a fictional license plate and accept the ready answers. Expand **Resolved** to revisit confirmed answers and fields left blank. Only confirmed suggestions are included in exported copies. An unfinished draft export prompts for confirmation.
 4. **Review Profile Updates** lets you append only the facts you check. If you edit an answer, use Undo or Redo, or change the profile, review and select the facts again. Session-only sources are excluded from profile learning. Accepted values remain part of the document.
 5. The signature button also works without Autofill. Type a name, draw or import dark ink on a light background. Preview the mark, click to place it, adjust its width and optionally include today’s date. Press **Apply to Page** for each placement. Saving a reusable mark to a profile is opt-in. These are visual marks, not certificate signatures.
 
@@ -83,10 +83,12 @@ For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Ant
 
 ### Try a working copy
 
+**Draft saved** means PDFern can restore your work on this Mac. To create a file you can share, choose **Save PDF Copy…**.
+
 1. Open [the interactive form](../Reference/Northbank-Form.pdf). Click Full name and type a fictional answer in the edit bar. Press Return to finish or Escape to cancel.
 2. Choose **Add Text**, click a blank area and enter some text. Click the text again to change or remove it. Try the Undo and Redo arrows.
-3. Close and reopen the same PDF. The answers and undo history should return. Use the ellipsis menu to discard the local working copy. Clearing Recents leaves saved work intact.
-4. Choose **Save As…** and pick a new filename. Editable PDF keeps compatible fields and text annotations. Flattened PDF paints them into the pages. Flattening does not redact sensitive content.
+3. Close and reopen the same PDF. The answers and undo history should return. To remove the draft and its undo history, choose **Discard Draft…** from the ellipsis menu. Clearing Recents leaves saved work intact.
+4. Choose **Save PDF Copy…** and pick a new filename. Editable PDF keeps compatible fields and text annotations. Flattened PDF paints them into the pages. Flattening does not redact sensitive content.
 
 If PDFern closes unexpectedly while you’re editing an Autofill answer, the working copy may reopen with unfinished text. It stays out of exports and redaction previews. Check the answer in **Review**, or select it in **Fill** and press Return or **Apply** to confirm it. Printing is paused until you resolve unfinished edits.
 
@@ -96,9 +98,9 @@ If another copy of PDFern saves or discards the same draft, **Save conflict** me
 
 1. Open [the image-only scan](../Reference/Northbank-Scan.pdf). Press ⌘F and search for “License plate”. Results include recognized text as pages finish processing.
 2. Press ⌘2 or choose **View → Recognized Text and Fields**. In **Text**, select and copy a line or use the target icon to locate it on the page. Automatic language detection can be overridden with English or Spanish.
-3. Switch to **Fields**. Click a box to fill it. Drag the outline to move it or use its right edge to resize. The sidebar also offers position and size controls, roles, reading order, and manual field creation and removal.
+3. Switch to **Fields**. Click a box to fill it. Drag the outline to move it or use its right edge to resize. Expand **Adjust Field** under the selected field to change its role, position, size or reading order, or to remove it. Choose **Add Field** to place a new box.
 4. Choose **Save Blank Template**. Open a second copy of the same blank scan, press ⌘2 and select **Fields → Preview Template**. Check the orange outlines and choose **Apply Template**. Only matching page layouts are eligible. No answers travel with the template.
-5. Choose **Save As… → Searchable PDF** when recognition finishes. If pages are still pending, press ⌘2 to finish recognition and choose **Save Searchable PDF…** from the panel. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
+5. Choose **Save PDF Copy… → Searchable PDF** when recognition finishes. If pages are still pending, press ⌘2 to finish recognition and choose **Save Searchable PDF…** from the panel. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
 
 Changing a scanned field’s role or moving it under a different caption clears its old suggestions and automatic answer. Run Autofill again to get fresh suggestions. If you entered an answer manually, clear it before changing the field’s meaning.
 

@@ -220,7 +220,7 @@ struct SavePanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(images ? "Export Images" : "Save As").font(.title2.bold())
+            Text(images ? "Export Images" : "Save PDF Copy").font(.title2.bold())
             Text(source.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
             SwiftUI.Form {
                 if source.encrypted {

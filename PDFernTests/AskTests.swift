@@ -106,7 +106,7 @@ final class AskTests: XCTestCase {
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(
-            rootView: ReaderScreen(reader: a, recents: {}, choose: {}, workspace: workspace))
+            rootView: ReaderScreen(reader: a, choose: {}, workspace: workspace))
         window.orderFront(nil)
         defer {
             window.close()

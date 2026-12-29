@@ -154,7 +154,7 @@ extension ReadinessTests {
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 720), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, recents: {}, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
         defer { window.close() }
         window.makeKeyAndOrderFront(nil)
         let deadline = ContinuousClock.now + .seconds(40)

@@ -91,7 +91,7 @@ final class Editor {
         if saveFailed { return "Couldn’t save" }
         if dirty { return "Saving…" }
         if detached { return "Saved version" }
-        return hasDraft ? "Saved locally" : "Original"
+        return hasDraft ? "Draft saved" : "Original unchanged"
     }
 
     init(
@@ -1120,7 +1120,7 @@ final class Editor {
         finish()
         if !flush() {
             message = saveConflict ? CopyError.draftConflict.localizedDescription
-                : "Couldn’t save the working copy. Keep this window open and try Save again."
+                : "Couldn’t save the working copy. Keep this window open and try Save Draft again."
         }
     }
 
@@ -1811,27 +1811,46 @@ extension Editor {
         commit(next)
     }
 
+    var canMarkSelection: Bool {
+        guard let pdf = view.document else { return false }
+        return !pdf.isEncrypted && pdf.allowsCopying && pdf.allowsCommenting && pdf.allowsDocumentChanges
+            && !exporting && !hasRedactions && inspector != .redact && pendingMark == nil
+    }
+
     func markSelection() {
-        guard markTool.usesSelection, let selection = view.currentSelection, let pdf = view.document else {
+        guard let selection = view.currentSelection else {
             message = "Select text on a page first."
             return
         }
+        markSelection(selection, with: markTool)
+    }
+
+    func markSelection(_ selection: PDFSelection, with tool: PageMark.Tool) {
+        guard tool.usesSelection, canMarkSelection, let pdf = view.document else { return }
+        // Keep the original selection if the first edit has to wait for preparation.
+        if deferUntilPrepared({ $0.markSelection(selection, with: tool) }) { return }
+        do { try requirePrepared() } catch {
+            message = error.localizedDescription
+            return
+        }
+        if target != nil { finish() }
         var next = draft?.answers ?? Answers()
         var list = marks
         for line in selection.selectionsByLine() {
             for page in line.pages {
+                guard page.document === pdf else { return }
                 let rect = line.bounds(for: page).intersection(page.bounds(for: .cropBox))
                 if rect.width >= 2 && rect.height >= 2 {
                     list.append(
-                        PageMark(page: pdf.index(for: page), tool: markTool, bounds: rect, ink: markInk))
+                        PageMark(page: pdf.index(for: page), tool: tool, bounds: rect, ink: markInk))
                 }
             }
         }
         guard list.count > marks.count else { return }
         next.marks = list
-        view.clearSelection()
+        if view.currentSelection === selection { view.clearSelection() }
         commit(next)
-        if let last = list.last { chooseMark(last) }
+        if inspector == .markup, let last = list.last { chooseMark(last) }
     }
 
     func clearDrawing() {

@@ -146,7 +146,7 @@ final class FormDateTests: XCTestCase {
         window.isReleasedWhenClosed = false
         let host = NSHostingView(
             rootView: DropZone(open: { _ in }) {
-                ReaderScreen(reader: reader, recents: {}, choose: {})
+                ReaderScreen(reader: reader, choose: {}, workspace: ReadingWindow(reader))
                     .background(Color(nsColor: .windowBackgroundColor))
             })
         window.contentView = host
@@ -163,6 +163,7 @@ final class FormDateTests: XCTestCase {
                 let context = "Buttons at \(width) in \(appearance.rawValue) · \(labels)"
                 XCTAssertTrue(labels.contains("Autofill"), context)
                 XCTAssertTrue(labels.contains("Review"), context)
+                XCTAssertTrue(labels.contains("Save PDF Copy"), context)
             }
         }
     }

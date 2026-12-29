@@ -346,11 +346,26 @@ private struct ReviewPanel: View {
                     Spacer()
                     Button("Run Autofill Again…") { editor.openInspector(.setup) }
                 }
-                Text(review.engine ?? "Basic matching").font(.caption).foregroundStyle(.secondary)
+                let ready = review.ready
+                let exceptions = review.exceptions
+                let resolved = review.items.count - ready.count - exceptions.count
+                let complete = resolved == review.items.count
+                HStack {
+                    Text(review.engine ?? "Basic matching").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if !complete {
+                        Button("Previous unanswered field", systemImage: "chevron.up") { editor.stepReview(-1) }
+                            .keyboardShortcut(.upArrow, modifiers: [.command, .control])
+                            .labelStyle(.iconOnly).help("Previous unanswered field (⌃⌘↑)")
+                        Button("Next unanswered field", systemImage: "chevron.down") { editor.stepReview(1) }
+                            .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+                            .labelStyle(.iconOnly).help("Next unanswered field (⌃⌘↓)")
+                    }
+                }
                 if let message = editor.learningConfirmation {
                     Label(message, systemImage: "checkmark.circle")
                 }
-                if !editor.reviewIsCurrent && !review.pending.isEmpty {
+                if !editor.reviewIsCurrent && !complete {
                     if editor.vault.profile(review.profileID) != nil {
                         VStack(alignment: .leading) {
                             Label("Profile changed. Refresh to match locally without session files or instructions.",
@@ -364,52 +379,50 @@ private struct ReviewPanel: View {
                             scheme.reviewWarning)
                     }
                 }
-                let missing = review.items.filter { $0.state == .missing }.count
-                let confirmed = review.items.filter(\.confirmed).count
-                if review.pending.isEmpty {
-                    Text(review.items.count == 1 ? "1 answer reviewed" : "All \(review.items.count) answers reviewed")
-                } else {
-                    Text("\(review.ready.count) ready · \(review.exceptions.count - missing) to review · \(missing) missing")
-                }
-                let resolved = review.items.count - review.pending.count
-                ProgressView(value: Double(resolved), total: Double(max(1, review.items.count)))
-                    .accessibilityLabel("Answers reviewed")
-                    .accessibilityValue("\(resolved) of \(review.items.count)")
-                HStack {
-                    Text("\(confirmed) confirmed · \(resolved-confirmed) skipped").foregroundStyle(.secondary)
-                    Spacer()
-                    if !review.pending.isEmpty {
-                        Button("Previous unanswered field", systemImage: "chevron.up") { editor.stepReview(-1) }
-                            .keyboardShortcut(.upArrow, modifiers: [.command, .control])
-                            .labelStyle(.iconOnly).help("Previous unanswered field (⌃⌘↑)")
-                        Button("Next unanswered field", systemImage: "chevron.down") { editor.stepReview(1) }
-                            .keyboardShortcut(.downArrow, modifiers: [.command, .control])
-                            .labelStyle(.iconOnly).help("Next unanswered field (⌃⌘↓)")
+                VStack(alignment: .leading, spacing: 3) {
+                    if complete {
+                        Text(review.items.count == 1 ? "1 answer reviewed" : "All \(review.items.count) answers reviewed")
+                    } else {
+                        let attention = exceptions.count + (editor.reviewIsCurrent ? 0 : ready.count)
+                        if attention > 0 {
+                            Text(attention == 1 ? "1 answer needs your attention" : "\(attention) answers need your attention")
+                        }
+                        if editor.reviewIsCurrent && !ready.isEmpty {
+                            Text(ready.count == 1 ? "1 suggestion ready to accept" : "\(ready.count) suggestions ready to accept")
+                                .font(attention == 0 ? .headline : .callout)
+                        }
                     }
-                }.font(.callout)
+                }.font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if editor.hasProvisionalPreviews {
+                    Text("Blue suggestions stay out of your PDF until you accept them.")
+                        .font(.callout).foregroundStyle(scheme.suggestedAnswer)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Divider()
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             TodayActions(editor: editor)
-                            if !review.exceptions.isEmpty {
-                                Text("Needs attention").font(.headline).accessibilityAddTraits(.isHeader)
-                                rows(review.exceptions, answers: answers)
-                            }
-                            if !review.ready.isEmpty {
-                                Text("Ready").font(.headline).accessibilityAddTraits(.isHeader)
-                                rows(review.ready, answers: answers)
+                            rows(exceptions, answers: answers)
+                            if !ready.isEmpty {
+                                Text(editor.reviewIsCurrent ? "Ready" : "Previous suggestions")
+                                    .font(.headline).accessibilityAddTraits(.isHeader)
+                                rows(ready, answers: answers)
                             }
                             if resolved > 0 {
                                 DisclosureGroup(isExpanded: $showResolved) {
+                                    let confirmed = review.items.filter(\.confirmed).count
+                                    Text("\(confirmed) confirmed · \(resolved-confirmed) left blank")
+                                        .font(.callout).foregroundStyle(.secondary)
                                     rows(review.items.filter { $0.confirmed || $0.skipped }, answers: answers)
                                 } label: {
                                     Text("Resolved (\(resolved))").fontWeight(.medium)
                                 }
                             }
                         }
-                    }.onChange(of: review.pending.isEmpty, initial: true) {
-                        showResolved = review.pending.isEmpty
+                    }.onChange(of: complete, initial: true) {
+                        showResolved = complete
                     }.onChange(of: editor.selectedReviewID, initial: true) {
                         if let id = editor.selectedReviewID {
                             if !showResolved && !review.pending.contains(where: { $0.id == id }) {
@@ -425,15 +438,15 @@ private struct ReviewPanel: View {
                         }
                     }
                 }
-                if !review.ready.isEmpty {
+                if !ready.isEmpty && editor.reviewIsCurrent {
                     Button(
-                        review.ready.count == 1
-                            ? "Accept 1 Ready Answer" : "Accept \(review.ready.count) Ready Answers"
+                        ready.count == 1
+                            ? "Accept 1 Ready Answer" : "Accept \(ready.count) Ready Answers"
                     ) {
                         do { try editor.acceptReady() } catch { editor.message = error.localizedDescription }
-                    }.buttonStyle(.borderedProminent).disabled(!editor.reviewIsCurrent)
+                    }.buttonStyle(.borderedProminent)
                 }
-                if review.pending.isEmpty {
+                if complete {
                     if !editor.learningItems.isEmpty {
                         Button("Review Profile Updates…") { editor.inspector = .learn }
                     }
@@ -443,7 +456,7 @@ private struct ReviewPanel: View {
                     }
                     HStack {
                         Button("Sign…") { editor.openInspector(.sign) }
-                        Button("Save As…", action: saveAs)
+                        Button("Save PDF Copy…", action: saveAs)
                             .disabled(editor.hasRedactions || editor.exporting || editor.overflow)
                     }
                 }
@@ -470,11 +483,12 @@ private struct AnswerRow: View {
         case .conflict: return ("exclamationmark.triangle", scheme.reviewWarning)
         case .missing: return ("circle.dashed", .secondary)
         case .skipped: return ("minus.circle", .secondary)
-        case .ready, .confirmed:
+        case .ready: return ("circle", scheme.suggestedAnswer)
+        case .confirmed:
             let green = scheme == .dark
                 ? Color(red: 113 / 255, green: 212 / 255, blue: 184 / 255)
                 : Color(red: 25 / 255, green: 121 / 255, blue: 92 / 255)
-            return (item.confirmed ? "checkmark.circle.fill" : "checkmark.circle", green)
+            return ("checkmark.circle.fill", green)
         }
     }
 
