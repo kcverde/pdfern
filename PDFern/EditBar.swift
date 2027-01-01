@@ -2,35 +2,18 @@ import SwiftUI
 
 struct EditBar: View {
     @Bindable var editor: Editor
-    @FocusState private var focused: Bool
     @State private var confirmingDiscard = false
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if editor.showing {
                     Button("Add Text", action: editor.place)
                         .tint(editor.placing ? Color.accentColor : nil)
                     if let target = editor.target {
-                        if case .field(let name) = target {
-                            Text(name).lineLimit(1).frame(maxWidth: 105, alignment: .trailing)
-                        }
-                        TextField("Type here", text: Binding(get: { editor.text }, set: editor.update))
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel(editor.editingLabel)
-                            .id(editor.target)
-                            .focused($focused)
-                            .task(id: editor.focus) {
-                                await Task.yield()
-                                focused = true
-                            }
-                            .onSubmit { editor.finish(confirmRecovered: true) }
-                            .onExitCommand { editor.finish(cancel: true) }
-                            .onKeyPress(keys: [.tab]) { press in
-                                editor.advance(press.modifiers.contains(.shift) ? -1 : 1)
-                                return .handled
-                            }
+                        Text(editor.editingLabel).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                         if case .text = target {
                             Button("Remove", systemImage: "trash") {
                                 editor.update("")
@@ -39,7 +22,7 @@ struct EditBar: View {
                             .labelStyle(.iconOnly)
                         }
                     } else {
-                        Text(editor.placing ? "Click the page to place text" : "Click a field or add text")
+                        Text(editor.placing ? "Click or use arrows and Return. Esc cancels." : "Select a field or add text")
                             .foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
                     }
@@ -66,7 +49,7 @@ struct EditBar: View {
                     Button("Retry Save Draft") { editor.flush() }
                 }
                 if !editor.hasRedactions && editor.draft?.signatureRemoved == true {
-                    Button("Sign again") { editor.openInspector(.sign) }.foregroundStyle(.orange)
+                    Button("Sign Again") { editor.openInspector(.sign) }.foregroundStyle(.orange)
                 }
                 Text(editor.status).font(.callout).foregroundStyle(editor.saveFailed ? Color.red : .secondary)
                 Menu {
@@ -77,6 +60,10 @@ struct EditBar: View {
                 }
                 .menuStyle(.borderlessButton).frame(width: 32).accessibilityLabel("Draft options")
             }.padding(.horizontal, 16).frame(height: 42)
+            if let warning = editor.inputWarning {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.primary).padding(.bottom, 8)
+            }
             if let warning = editor.signatureWarning {
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).padding(.bottom, 8)
@@ -94,38 +81,5 @@ struct EditBar: View {
         } message: {
             Text("The original PDF and exported copies will stay on disk.")
         }
-    }
-}
-
-struct EditTools: View {
-    @Bindable var editor: Editor
-
-    var body: some View {
-        Button(editor.showing ? "Done" : "Fill", systemImage: "pencil") {
-            editor.inspector = nil
-            editor.toggle()
-        }
-        .help("Fill a text field or place text on a page (⇧⌘F)").disabled(editor.hasRedactions)
-        Button("Autofill") { editor.openAutofill() }
-            .accessibilityHint(
-                editor.review == nil
-                    ? "Choose a profile to suggest answers. Command 7."
-                    : "Open saved answer review. Command 7.")
-            .fixedSize()
-            .help(editor.review == nil ? "Suggest answers from a profile (⌘7)" : "Review Autofill answers (⌘7)")
-            .disabled(editor.hasRedactions)
-        Button("Sign", systemImage: "signature") { editor.openInspector(.sign) }
-            .accessibilityLabel("Sign document").help("Sign document (⌥⌘S)").disabled(
-                editor.hasRedactions)
-            .alert(
-                "PDFern",
-                isPresented: Binding(
-                    get: { editor.message != nil },
-                    set: { if !$0 { editor.message = nil } })
-            ) {
-                Button("OK") { editor.message = nil }
-            } message: {
-                Text(editor.message ?? "")
-            }
     }
 }

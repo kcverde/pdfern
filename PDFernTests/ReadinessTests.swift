@@ -147,6 +147,35 @@ extension ReadinessTests {
         XCTAssertTrue(editor.flush())
     }
 
+    func testCompactPanelRestoresDocumentSpaceWithoutClosingTheTool() async throws {
+        let (reader, editor, _) = try setupReader()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 430),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader))
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        editor.autofillSetup.oneOffNote = "Only this session"
+        try await Task.sleep(for: .milliseconds(150))
+        let original = reader.view.frame.width
+        reader.panelCollapsed = true
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertGreaterThan(reader.view.frame.width, original + 290)
+        XCTAssertEqual(editor.inspector, .setup)
+        window.setContentSize(NSSize(width: 960, height: 640))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(reader.panelCollapsed)
+        XCTAssertEqual(editor.autofillSetup.oneOffNote, "Only this session")
+        reader.showSearch()
+        reader.panelCollapsed = true
+        reader.showSearch()
+        XCTAssertFalse(reader.panelCollapsed)
+    }
+
     func testHostedReviewKeyboardAndFieldTools() async throws {
         let (reader, editor, profile) = try setupReader()
         defer { reader.close() }
@@ -154,7 +183,7 @@ extension ReadinessTests {
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 720), styleMask: [.titled], backing: .buffered,
             defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader))
         defer { window.close() }
         window.makeKeyAndOrderFront(nil)
         let deadline = ContinuousClock.now + .seconds(40)

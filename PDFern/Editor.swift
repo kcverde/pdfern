@@ -66,10 +66,20 @@ final class Editor {
     private var saveError: Error?
     var saveFailed: Bool { saveError != nil }
     var saveConflict: Bool { saveError as? CopyError == .draftConflict }
-    private(set) var placing = false
+    private enum Placement { case text, field, markup }
+    private var placement: (kind: Placement, page: Int, bounds: CGRect)? {
+        didSet {
+            if let placement { indicate(page: placement.page, bounds: placement.bounds) }
+            else if oldValue != nil { clearIndicator() }
+        }
+    }
+    var placing: Bool { placement?.kind == .text }
+    var addingField: Bool { placement?.kind == .field }
+    var placingMarkup: Bool { placement?.kind == .markup }
     private(set) var showing = false
     private(set) var exporting = false
-    var focus = 0
+    private(set) var inputWarning: String?
+    private(set) var editingField: Field?
     var message: String?
     @ObservationIgnored var presentDraftAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
     var text = ""
@@ -318,9 +328,15 @@ final class Editor {
     private var provisional = Set<String>()
     @ObservationIgnored private var originalColors: [ObjectIdentifier: NSColor?] = [:]
     var hasProvisionalPreviews: Bool { !provisional.isEmpty }
+    var editingSuggestion: Bool {
+        switch target {
+        case .field(let id): provisional.contains(id)
+        case .text(let id): provisional.contains("scan-" + id.uuidString)
+        case nil: false
+        }
+    }
     var scans: ScanIndex?
     private var guides: [PDFAnnotation] = []
-    private(set) var addingField = false
     private(set) var preview: [BlankField]?
     private var previewPage: Int?
     var chosen: UUID?
@@ -365,7 +381,7 @@ final class Editor {
     }
 
     func leaveFieldTools() {
-        addingField = false
+        if addingField { placement = nil }
         endPreview(apply: false)
     }
 
@@ -383,7 +399,7 @@ final class Editor {
 
     func fill(_ field: BlankField, on index: Int) {
         guard let scan = scans?.pages[index], preview == nil else { return }
-        addingField = false
+        placement = nil
         let rect = scan.pageRect(field.unit)
         pending = OverlayText(id: field.id, page: index, bounds: rect, text: "")
         chosen = field.id
@@ -439,7 +455,7 @@ final class Editor {
 
     func addField() {
         finish()
-        addingField = true
+        beginPlacement(.field, width: 140)
     }
 
     func hasAutofillAnswer(_ field: BlankField, on index: Int) -> Bool {
@@ -450,7 +466,7 @@ final class Editor {
 
     func changeLayout(_ fields: [BlankField], on index: Int) {
         guard let scan = scans?.pages[index], stamp != nil, prepared != nil else { return }
-        addingField = false
+        if addingField { placement = nil }
         let old = blanks(index)
         guard
             fields.allSatisfy({ field in
@@ -611,15 +627,16 @@ final class Editor {
             if let first = fields.first {
                 select(.field(first.id), reveal: true)
             } else if scans == nil {
-                placing = true
+                place()
             }
         } catch { message = error.localizedDescription }
     }
 
     func place() {
         finish()
+        leaveFieldTools()
         showing = true
-        placing = true
+        beginPlacement(.text, width: 220)
     }
 
     func click(page: PDFPage, at point: CGPoint) -> Bool {
@@ -687,9 +704,9 @@ final class Editor {
                 select(.text(overlay.id))
             } else if let widget, !placing {
                 guard let name = widget.fieldName,
-                    fields.contains(where: { $0.id == name && $0.page == index && $0.bounds == widget.bounds })
+                    let field = fields.first(where: { $0.id == name && $0.page == index && $0.bounds == widget.bounds })
                 else { return false }
-                select(.field(name))
+                select(.field(name), occurrence: field)
                 indicate(page: index, bounds: widget.bounds)
             } else {
                 let box = page.bounds(for: .cropBox)
@@ -729,16 +746,21 @@ final class Editor {
         indicator = nil
     }
 
-    func select(_ selection: Target, reveal: Bool = false) {
+    func select(_ selection: Target, reveal: Bool = false, occurrence: Field? = nil) {
         confirmPendingEdit()
         showing = true
-        placing = false
+        placement = nil
         baseline = draft?.answers ?? Answers()
         originalRedo = draft?.redo ?? []
         target = selection
+        inputWarning = nil
+        editingField = nil
+        var location: (page: Int, box: CGRect)?
         switch selection {
         case .field(let name):
-            let field = fields.first { $0.id == name }
+            let field = occurrence ?? fields.first { $0.id == name }
+            editingField = field
+            if let field { location = (field.page, field.bounds) }
             text = draft?.answers.fields[name] ?? field?.value ?? ""
             if reveal, let field, let page = view.document?.page(at: field.page) {
                 indicate(page: field.page, bounds: field.bounds)
@@ -746,11 +768,20 @@ final class Editor {
             }
         case .text(let id):
             let item = baseline?.overlays.first { $0.id == id } ?? pending
-            if let item { indicate(page: item.page, bounds: item.bounds) }
+            if let item {
+                location = (item.page, item.bounds)
+                indicate(page: item.page, bounds: item.bounds)
+            }
             text = proposal("scan-" + id.uuidString) ?? item?.text ?? ""
         }
         if case .field(let name) = selection, let proposed = proposal(name) { text = proposed }
-        focus += 1
+        view.endInput()
+        if let location, let page = view.document?.page(at: location.page), view.window != nil {
+            if !view.visibleRect.intersects(view.convert(location.box, from: page)) {
+                view.go(to: location.box, on: page)
+            }
+            view.beginInput(InlineField(editor: self, page: page, box: location.box))
+        }
     }
 
     func advance(_ direction: Int) {
@@ -803,16 +834,19 @@ final class Editor {
     }
 
     func update(_ typed: String) {
-        guard let target, let baseline, let prepared, let stamp, !typed.contains(where: \.isNewline) else {
+        guard let target, let baseline, let prepared, let stamp else { return }
+        guard !typed.contains(where: \.isNewline) else {
+            warnAboutInput("Enter a single line of text.")
             return
         }
         let input = typed.allSatisfy(\.isWhitespace) ? "" : typed
         var next = baseline
         switch target {
         case .field(let name):
-            guard !fields.contains(where: { $0.id == name && $0.limit > 0 && input.utf16.count > $0.limit })
-            else {
-                NSSound.beep()
+            if let limit = fields.first(where: {
+                $0.id == name && $0.limit > 0 && input.utf16.count > $0.limit
+            })?.limit {
+                warnAboutInput(limit == 1 ? "This field allows one character." : "This field allows up to \(limit) characters.")
                 return
             }
             next.fields[name] = input == fields.first(where: { $0.id == name })?.value ? nil : input
@@ -846,6 +880,7 @@ final class Editor {
                 next.review?.items[i].chosen = nil
             }
         }
+        inputWarning = nil
         text = typed
         if draft == nil {
             guard next != baseline else { return }
@@ -916,14 +951,22 @@ final class Editor {
         endEditing()
     }
 
+    private func warnAboutInput(_ warning: String) {
+        guard inputWarning != warning else { return }
+        inputWarning = warning
+        announce(warning)
+    }
+
     private func endEditing() {
-        addingField = false
+        view.endInput()
+        editingField = nil
+        inputWarning = nil
+        placement = nil
         clearIndicator()
         baseline = nil
         originalRedo = []
         target = nil
         pending = nil
-        placing = false
         text = ""
         view.window?.makeFirstResponder(view)
     }
@@ -991,7 +1034,10 @@ final class Editor {
                 changed.insert(field.page)
             }
         }
-        if provisional != proposedIDs { provisional = proposedIDs }
+        if provisional != proposedIDs {
+            provisional = proposedIDs
+            view.inlineField?.setAccessibilityLabel(editingLabel)
+        }
         refreshAnnotations(answers, in: pdf, changed: &changed)
         if hasRedactions {
             showing = false
@@ -1006,12 +1052,28 @@ final class Editor {
     // Each page keeps its drawing order. Transient selection and drag guides are managed separately.
     private enum PageItem: Equatable {
         case text(OverlayText, proposed: Bool)
+        case suggestion(CGRect)
         case mark(PageMark)
         case signature(VisualSignature, preview: Bool)
         case region(RedactionRegion)
 
         @MainActor func annotations() -> [PDFAnnotation] {
             switch self {
+            case .suggestion(let box):
+                let line = PDFAnnotation(
+                    bounds: CGRect(x: box.minX, y: box.minY, width: box.width, height: 3),
+                    forType: .line, withProperties: nil)
+                line.startPoint = CGPoint(x: 0, y: 1.5)
+                line.endPoint = CGPoint(x: box.width, y: 1.5)
+                let border = PDFBorder()
+                border.lineWidth = 1.5
+                border.style = .dashed
+                border.dashPattern = [4, 3]
+                line.border = border
+                line.color = .systemBlue
+                line.isReadOnly = true
+                line.shouldPrint = false
+                return [line]
             case .text(let item, let proposed):
                 let annotation = Form.overlay(item)
                 if proposed {
@@ -1040,6 +1102,12 @@ final class Editor {
         for item in answers.overlays {
             let proposed = !provisional.isEmpty && provisional.contains("scan-" + item.id.uuidString)
             pages[item.page, default: []].append(.text(item, proposed: proposed))
+            if proposed { pages[item.page, default: []].append(.suggestion(item.bounds)) }
+        }
+        if !provisional.isEmpty {
+            for field in fields where provisional.contains(field.id) {
+                pages[field.page, default: []].append(.suggestion(field.bounds))
+            }
         }
         for mark in answers.marks ?? [] where mark.tool != .select {
             pages[mark.page, default: []].append(.mark(mark))
@@ -1767,10 +1835,86 @@ extension Editor {
 }
 
 extension Editor {
+    // The nonprinting outline is transient. Return goes through the same validation and
+    // undo path as a click or drag. A signature still requires its separate Apply action.
+    private func beginPlacement(_ kind: Placement, width: CGFloat, height: CGFloat = 22) {
+        let index = currentPageIndex
+        guard let page = view.document?.page(at: index) else { return }
+        let crop = page.bounds(for: .cropBox)
+        let available = view.convert(view.visibleRect, to: page).intersection(crop)
+        let visible = available.isEmpty ? crop : available
+        let w = min(width, crop.width)
+        let h = min(height, crop.height)
+        let rect = CGRect(
+            x: max(crop.minX, min(visible.midX - w / 2, crop.maxX - w)),
+            y: max(crop.minY, min(visible.midY - h / 2, crop.maxY - h)), width: w, height: h)
+        placement = (kind, index, rect)
+        view.window?.makeFirstResponder(view)
+        announce("Move with arrow keys. Return places the item. Escape cancels.")
+    }
+
+    private var markTextWidth: CGFloat {
+        max(100, (markText as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width + 14)
+    }
+
+    func placeMarkup() {
+        guard inspector == .markup, markTool != .select, !markTool.usesSelection, markTool != .pen else { return }
+        clearDrawing()
+        beginPlacement(.markup, width: markTool.needsText ? markTextWidth : 104, height: markTool.needsText ? 22 : 48)
+    }
+
+    func handlePlacementKey(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+            !exporting, !hasRedactions, placement != nil || (inspector == .sign && pendingMark != nil)
+        else { return false }
+        if event.charactersIgnoringModifiers == "\u{1b}" {
+            if pendingMark != nil { clearMarkPreview() } else { placement = nil }
+            return true
+        }
+        let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+        var delta = CGPoint.zero
+        switch event.specialKey {
+        case .leftArrow: delta.x = -step
+        case .rightArrow: delta.x = step
+        case .downArrow: delta.y = -step
+        case .upArrow: delta.y = step
+        case .carriageReturn, .enter:
+            guard let placement, let page = view.document?.page(at: placement.page) else { return false }
+            let bounds = placement.bounds
+            if placement.kind == .markup && !markTool.needsText {
+                let start = bounds.origin
+                let end = CGPoint(x: bounds.maxX, y: bounds.maxY)
+                if startMark(page, placement.page, start) { dragMark(page, start, end, true) }
+            } else {
+                let y = placement.kind == .markup ? bounds.minY + 10 : bounds.midY
+                _ = click(page: page, at: CGPoint(x: bounds.minX, y: y))
+            }
+            return true
+        default: return false
+        }
+        if var mark = pendingMark {
+            mark.bounds = mark.bounds.offsetBy(dx: delta.x, dy: delta.y)
+            previewMark(mark)
+        } else if var next = placement, let page = view.document?.page(at: next.page) {
+            let box = page.bounds(for: .cropBox)
+            let rect = next.bounds.offsetBy(dx: delta.x, dy: delta.y)
+            next.bounds.origin.x = max(box.minX, min(rect.minX, box.maxX - rect.width))
+            next.bounds.origin.y = max(box.minY, min(rect.minY, box.maxY - rect.height))
+            placement = next
+        }
+        if let indicator, let page = indicator.page {
+            let rect = indicator.bounds
+            if !view.visibleRect.contains(view.convert(rect, from: page)) { view.go(to: rect, on: page) }
+            if !event.isARepeat { announce("Left \(Int(rect.minX + 1)), bottom \(Int(rect.minY + 1)) points.") }
+        }
+        return true
+    }
+
     var marks: [PageMark] { draft?.answers.marks ?? [] }
     var selectedMark: PageMark? { marks.first { $0.id == markID } }
 
     func chooseMark(_ mark: PageMark) {
+        placement = nil
         markTool = .select
         markID = mark.id
         markInk = mark.ink
@@ -1854,6 +1998,7 @@ extension Editor {
     }
 
     func clearDrawing() {
+        if placingMarkup { placement = nil }
         markID = nil
         drawingPoints = []
         if let drawing, let page = drawing.page {
@@ -1876,12 +2021,7 @@ extension Editor {
             chooseMark(mark)
         } else if markTool.needsText {
             let crop = page.bounds(for: .cropBox)
-            let width = min(
-                crop.width,
-                max(
-                    100,
-                    (markText as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
-                        + 14))
+            let width = min(crop.width, markTextWidth)
             let rect = CGRect(
                 x: max(crop.minX, min(point.x, crop.maxX - width)),
                 y: max(crop.minY, min(point.y - 10, crop.maxY - 22)), width: width, height: 22)

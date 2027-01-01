@@ -11,7 +11,25 @@ final class ReadingWindow {
     var split: (() -> Void)?
     var separate: (() -> Void)?
     var available: [Reader] { [primary] + [secondary].compactMap { $0 } }
-    var canPrint: Bool { !active.hasModalSheet && !available.contains { $0.view.blocksPrinting } }
+    var printBlockReason: String? {
+        if active.hasModalSheet { return "Close the open sheet before printing." }
+        if let reason = active.view.printBlockReason { return reason }
+        if let other = available.first(where: { $0 !== active }), let reason = other.view.printBlockReason {
+            return "Other pane · " + reason
+        }
+        return nil
+    }
+    var canPrint: Bool { printBlockReason == nil }
+    var showPrintNotice = false
+
+    func explainPrintBlock() {
+        guard let reason = printBlockReason else { return }
+        showPrintNotice = true
+        if let window = active.view.window {
+            NSAccessibility.post(element: window, notification: .announcementRequested,
+                userInfo: [.announcement: reason, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+    }
     private var syncing = false
 
     init(_ reader: Reader) {

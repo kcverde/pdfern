@@ -4,9 +4,13 @@
 
 ## Reading and editing
 
-Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Choose **File → Show Recents** (⌘R) to reopen a recent document. Page navigation appears for documents with more than one page. In narrow windows, use the zoom percentage menu to zoom in or out.
+Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Choose **File → Show Recents** (⌘R) to reopen a recent document. Page navigation appears for documents with more than one page. Choose a zoom level from the percentage menu or change the page layout in **View → Page Layout**.
 
-Click a supported field or choose **Fill**, then type in the edit bar. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses Apple Intelligence on supported Macs, checks suggestions against your selected sources and shows the evidence for review. The [interactive prototype](../Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
+Choose **View → Customize Toolbar…** to add, remove or rearrange tools. In a narrow window, use the chevron on the panel edge to collapse it and see more of the document. Expand it again to pick up where you left off.
+
+Click a supported field or choose **Fill**, then type directly on the page. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses Apple Intelligence on supported Macs, checks suggestions against your selected sources and shows the evidence for review. The [interactive prototype](../Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
+
+To place text or a new scan field with the keyboard, choose **Add Text** or **Add Field**. Use arrow keys to move the outline one point at a time, or hold Shift for ten points. Press Return to place it or Escape to cancel. In Markup, choose **Place with Keyboard** for text, notes, lines, arrows and shapes. A signature always requires **Apply to Page**.
 
 ### Try the document tools
 
@@ -71,13 +75,13 @@ For a quick test, paste “Maya Chen born April 18 1991” and “I live on Gard
 2. Save the profile. Expand **Supporting documents and notes**. For a second address, enter “Street address: 18 Alder Road” in the one-off facts box. You can also add a reference PDF or image. Choose **Basic matching** to reproduce the rule-based example and click **Suggest Answers**.
 3. Two answers need your attention, and six suggestions are ready to accept. Choose an address, enter a fictional license plate and accept the ready answers. Expand **Resolved** to revisit confirmed answers and fields left blank. Only confirmed suggestions are included in exported copies. An unfinished draft export prompts for confirmation.
 4. **Review Profile Updates** lets you append only the facts you check. If you edit an answer, use Undo or Redo, or change the profile, review and select the facts again. Session-only sources are excluded from profile learning. Accepted values remain part of the document.
-5. The signature button also works without Autofill. Type a name, draw or import dark ink on a light background. Preview the mark, click to place it, adjust its width and optionally include today’s date. Press **Apply to Page** for each placement. Saving a reusable mark to a profile is opt-in. These are visual marks, not certificate signatures.
+5. The signature button also works without Autofill. Type a name, draw or import dark ink on a light background. Preview the mark, click to place it or move it with the arrow keys, adjust its width and optionally include today’s date. Press **Apply to Page** for each placement. Saving a reusable mark to a profile is opt-in. These are visual marks, not certificate signatures.
 
 **Reposition** previews a move. Cancel or press Escape to keep the approved signature and date at their original location. Editing the document revokes signature approval, even if you later cancel typing or use Undo.
 
 Profiles are encrypted with a local Keychain key. Attaching a reference stores its extracted text and page numbers, not the original file. Reattach a file to refresh it. References support unencrypted, copyable PDFs of up to 50 pages or common image formats, up to 30 MB each. Drafts have their own encrypted history. Deleting a profile does not erase existing drafts or exported documents.
 
-AI-only suggestions require individual confirmation. A sparkle identifies matches the model found in the selected text. Rules also run locally, and a model agreeing with a ready rule-based answer does not change its status. Blue previews are provisional. A matching excerpt proves the text is present, but you still need to check the person, field and date. Scanned suggestions always need individual confirmation.
+AI-only suggestions require individual confirmation. A sparkle identifies matches the model found in the selected text. Rules also run locally, and a model agreeing with a ready rule-based answer does not change its status. A dashed underline marks each provisional answer on the page. A matching excerpt proves the text is present, but you still need to check the person, field and date. Scanned suggestions always need individual confirmation.
 
 For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Anthropic, and enter a model ID and your own API key or use a key saved in Ask. **Review Request** starts with no source lines checked. Select only the lines to share and inspect the field labels, instructions and source text before **Send Once**. Provider charges and data policies apply. The model sees no PDF files or saved signatures. Unchecked lines can still supply local rule-based answers. Turning on cloud access does not change the default Autofill provider.
 
@@ -85,7 +89,7 @@ For optional cloud Autofill, enable cloud requests, choose OpenAI, Gemini or Ant
 
 **Draft saved** means PDFern can restore your work on this Mac. To create a file you can share, choose **Save PDF Copy…**.
 
-1. Open [the interactive form](../Reference/Northbank-Form.pdf). Click Full name and type a fictional answer in the edit bar. Press Return to finish or Escape to cancel.
+1. Open [the interactive form](../Reference/Northbank-Form.pdf). Click Full name and type a fictional answer directly in the field. Press Return to finish or Escape to cancel.
 2. Choose **Add Text**, click a blank area and enter some text. Click the text again to change or remove it. Try the Undo and Redo arrows.
 3. Close and reopen the same PDF. The answers and undo history should return. To remove the draft and its undo history, choose **Discard Draft…** from the ellipsis menu. Clearing Recents leaves saved work intact.
 4. Choose **Save PDF Copy…** and pick a new filename. Editable PDF keeps compatible fields and text annotations. Flattened PDF paints them into the pages. Flattening does not redact sensitive content.
@@ -98,7 +102,7 @@ If another copy of PDFern saves or discards the same draft, **Save conflict** me
 
 1. Open [the image-only scan](../Reference/Northbank-Scan.pdf). Press ⌘F and search for “License plate”. Results include recognized text as pages finish processing.
 2. Press ⌘2 or choose **View → Recognized Text and Fields**. In **Text**, select and copy a line or use the target icon to locate it on the page. Automatic language detection can be overridden with English or Spanish.
-3. Switch to **Fields**. Click a box to fill it. Drag the outline to move it or use its right edge to resize. Expand **Adjust Field** under the selected field to change its role, position, size or reading order, or to remove it. Choose **Add Field** to place a new box.
+3. Switch to **Fields**. Click a box to fill it. Drag its left edge to move it or its right edge to resize. Expand **Adjust Field** under the selected field to change its role, position, size or reading order, or to remove it. Choose **Add Field** to place a new box.
 4. Choose **Save Blank Template**. Open a second copy of the same blank scan, press ⌘2 and select **Fields → Preview Template**. Check the orange outlines and choose **Apply Template**. Only matching page layouts are eligible. No answers travel with the template.
 5. Choose **Save PDF Copy… → Searchable PDF** when recognition finishes. If pages are still pending, press ⌘2 to finish recognition and choose **Save Searchable PDF…** from the panel. This creates a separate, flattened copy with a selectable text layer. Review recognized text for mistakes. This is not a redaction tool.
 

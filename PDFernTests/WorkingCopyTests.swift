@@ -756,7 +756,11 @@ final class WorkingCopyTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720), styleMask: [.titled, .resizable],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}, workspace: ReadingWindow(reader)))
+        let workspace = ReadingWindow(reader)
+        let toolbar = ReaderToolbar(workspace: workspace, autosave: false)
+        window.toolbarStyle = .expanded
+        window.toolbar = toolbar
+        let host = NSHostingView(rootView: ReaderScreen(reader: reader, workspace: workspace))
         window.contentView = host
         window.orderFront(nil)
         defer {
@@ -766,6 +770,150 @@ final class WorkingCopyTests: XCTestCase {
         window.setContentSize(NSSize(width: 660, height: 720))
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(host.bounds.width, 660)
+        XCTAssertTrue(toolbar.allowsUserCustomization)
+        let visible = Set(try XCTUnwrap(toolbar.visibleItems).map(\.label))
+        for label in ["Page Navigation", "Zoom", "Autofill…", "Save PDF Copy…"] {
+            XCTAssertTrue(visible.contains(label), "\(label) missing from \(visible)")
+        }
+
+        let viewMenu = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "View" })
+        let layoutMenu = try XCTUnwrap(viewMenu.item(withTitle: "Page Layout")?.submenu)
+        let single = try XCTUnwrap(layoutMenu.item(withTitle: "Single Page"))
+        XCTAssertTrue(workspace.validateCommand(single))
+        XCTAssertEqual(single.state, .off)
+        workspace.run(.single)
+        XCTAssertEqual(reader.view.displayMode, .singlePage)
+        XCTAssertTrue(workspace.validateCommand(single))
+        XCTAssertEqual(single.state, .on)
+
+        // Commands, including the overflow menu, must follow the active pane.
+        let otherURL = try sample("Scan")
+        let other = Reader(access: FileAccess(otherURL), document: try Application.load(otherURL))
+        workspace.attach(other)
+        defer {
+            workspace.detach()
+            other.close()
+        }
+        let fill = try XCTUnwrap(toolbar.items.first { $0.label == "Fill Form" })
+        XCTAssertFalse(toolbar.validateToolbarItem(fill))
+        XCTAssertFalse(toolbar.validateMenuItem(try XCTUnwrap(fill.menuFormRepresentation)))
+        let find = try XCTUnwrap(toolbar.items.first { $0.label == "Find…" })
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(find.action), to: find.target, from: find))
+        XCTAssertEqual(other.panel, .search)
+        XCTAssertNil(reader.panel)
+        workspace.activate(reader)
+        XCTAssertTrue(toolbar.validateToolbarItem(fill))
+    }
+
+    func testInlineEditorNeverFloatsOverAnUnrelatedPage() async throws {
+        let url = try sample()
+        let pdf = try Application.load(url)
+        pdf.insert(PDFPage(), at: 1)
+        try XCTUnwrap(pdf.dataRepresentation()).write(to: url)
+        let reader = try open(url, store: store(url))
+        let editor = try XCTUnwrap(reader.editor)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 430),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader))
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        reader.mode = .singlePage
+        editor.toggle()
+        try await waitForPreparation(editor)
+        reader.view.autoScales = false
+        reader.view.scaleFactor = 3
+        let right = try XCTUnwrap(editor.fields.max { $0.bounds.minX < $1.bounds.minX })
+        editor.select(.field(right.id), reveal: true, occurrence: right)
+        try await Task.sleep(for: .milliseconds(100))
+        let field = try XCTUnwrap(reader.view.inlineField)
+        XCTAssertFalse(field.isHidden)
+        let scroll = try XCTUnwrap(reader.view.documentView?.enclosingScrollView)
+        let clip = scroll.contentView
+        let origin = clip.bounds.origin
+        clip.scroll(to: CGPoint(x: 0, y: origin.y))
+        scroll.reflectScrolledClipView(clip)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(field.isHidden)
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(field.isHidden)
+        reader.go(to: 2)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(field.isHidden || field.superview == nil)
+    }
+
+    func testInlineTypingTracksThePageAndValidatesBeforeSaving() async throws {
+        let url = try sample()
+        let reader = try open(url, store: store(url))
+        let editor = try XCTUnwrap(reader.editor)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 880, height: 640),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader))
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        editor.toggle()
+        try await waitForPreparation(editor)
+        try await Task.sleep(for: .milliseconds(150))
+        let page = try XCTUnwrap(reader.view.currentPage)
+        let name = try XCTUnwrap(page.annotations.first { $0.fieldName == "fullName" })
+        let field = try XCTUnwrap(reader.view.inlineField)
+        XCTAssertTrue(name.isReadOnly)
+        XCTAssertTrue(field.superview === reader.view)
+        func checkPosition() {
+            let rect = reader.view.convert(name.bounds, from: page)
+            XCTAssertEqual(field.frame.minX, rect.minX, accuracy: 1)
+            XCTAssertEqual(field.frame.midY, rect.midY, accuracy: 1)
+        }
+        checkPosition()
+        reader.view.autoScales = false
+        reader.view.scaleFactor = 1.25
+        reader.view.go(to: name.bounds, on: page)
+        try await Task.sleep(for: .milliseconds(150))
+        checkPosition()
+        let input = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        input.insertText(String(repeating: "a", count: 76), replacementRange: input.selectedRange())
+        XCTAssertEqual(input.string, "")
+        XCTAssertTrue(editor.inputWarning?.contains("75") == true)
+        XCTAssertNil(editor.draft)
+        input.insertText("Ada", replacementRange: input.selectedRange())
+        XCTAssertNil(editor.inputWarning)
+        XCTAssertEqual(editor.text, "Ada")
+        func press(_ value: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
+            let key = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: value,
+                charactersIgnoringModifiers: value, isARepeat: false, keyCode: code))
+            window.sendEvent(key)
+        }
+        try press("\t", 48)
+        XCTAssertEqual(editor.target, .field("dateOfBirth"))
+        try press("\u{19}", 48, .shift)
+        XCTAssertEqual(editor.target, .field("fullName"))
+        let restored = try XCTUnwrap(reader.view.inlineField?.currentEditor() as? NSTextView)
+        XCTAssertEqual(restored.string, "Ada")
+        restored.insertText("Changed", replacementRange: restored.selectedRange())
+        try press("\u{1b}", 53)
+        XCTAssertNil(reader.view.inlineField)
+        XCTAssertEqual(name.widgetStringValue, "Ada")
+        editor.select(.field("fullName"), reveal: true)
+        let final = try XCTUnwrap(reader.view.inlineField?.currentEditor() as? NSTextView)
+        final.insertText("Grace", replacementRange: NSRange(location: 0, length: 3))
+        try press("\r", 36)
+        XCTAssertNil(reader.view.inlineField)
+        XCTAssertEqual(name.widgetStringValue, "Grace")
+        XCTAssertTrue(editor.flush())
+        XCTAssertEqual(try editor.store.restore()?.0.answers.fields["fullName"], "Grace")
     }
 
     func testHostedReaderPageHitAndFormTraversal() async throws {
@@ -776,7 +924,7 @@ final class WorkingCopyTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader))
         window.orderFront(nil)
         defer {
             window.close()
@@ -974,7 +1122,7 @@ extension WorkingCopyTests {
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 680), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader))
         window.makeKeyAndOrderFront(nil)
         defer {
             window.close()

@@ -187,9 +187,24 @@ struct SigningPanel: View {
         if let original = editor.draft?.signatures?.first(where: { $0.id == mark.id }) {
             Text("Apply to replace the signature on page \(original.page + 1). Cancel to keep it there. Printing is paused during the move.")
         }
-        Text("Click on any page to move the preview.")
-        Text("Page \(mark.page+1) · left \(Int(mark.bounds.minX)) · bottom \(Int(mark.bounds.minY)) pt").font(
-            .caption)
+        Text("Click the page or use arrow keys to move. Hold Shift for larger steps.")
+            .font(.callout)
+            .onAppear { editor.view.window?.makeFirstResponder(editor.view) }
+        if let pdf = editor.view.document, pdf.pageCount > 1 {
+            Stepper("Page \(mark.page + 1) of \(pdf.pageCount)", value: Binding(
+                get: { mark.page + 1 },
+                set: { number in
+                    guard let page = pdf.page(at: number - 1) else { return }
+                    var moved = mark
+                    moved.page = number - 1
+                    editor.previewMark(moved)
+                    if let preview = editor.pendingMark, preview.page == moved.page {
+                        editor.view.go(to: preview.placementBounds, on: page)
+                    }
+                }), in: 1...pdf.pageCount)
+        }
+        Button("Move with Arrow Keys") { editor.view.window?.makeFirstResponder(editor.view) }
+        Text("Left \(Int(mark.bounds.minX)) · bottom \(Int(mark.bounds.minY)) pt").font(.caption)
         Slider(
             value: Binding(
                 get: { mark.bounds.width },

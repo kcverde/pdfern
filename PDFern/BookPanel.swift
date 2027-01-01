@@ -294,10 +294,22 @@ struct BookPanel: View {
                     ).font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
                 Divider()
-                output.frame(width: 265)
+                VStack(alignment: .leading, spacing: 10) {
+                    ScrollViewReader { proxy in
+                        ScrollView { output }.onChange(of: preview != nil) {
+                            if preview != nil { proxy.scrollTo("preview", anchor: .bottom) }
+                        }
+                    }
+                    if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+                    Button("Prepare Preview", action: prepare).disabled(indices?.isEmpty != false)
+                    Button(settings.isPDF ? "Save New PDF…" : "Export Images…", action: save)
+                        .buttonStyle(.borderedProminent).disabled(preview == nil)
+                }.frame(width: 265)
             }.disabled(session.busy || session.loading)
         }
-        .padding(18).frame(width: 900, height: 655)
+        .padding(18)
+        .frame(minWidth: 660, idealWidth: 900, maxWidth: .infinity,
+               minHeight: 430, idealHeight: 655, maxHeight: .infinity)
         .interactiveDismissDisabled(session.busy || unsaved)
         .onAppear { session.load() }
         .onDisappear { session.close() }
@@ -330,16 +342,23 @@ struct BookPanel: View {
                     Text("\(i == 0 ? "A" : "B") · \(book.arrangement.documents[i].count)").tag(i)
                 }
             }.pickerStyle(.segmented).labelsHidden().frame(width: 142)
-            Button("Add PDFs or Images…", action: importFiles)
-            Button("Blank") {
-                perform {
-                    try session.book.insertBlank(after: selected)
-                    selected = min(selected + 1, book.pages.count - 1)
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack { additions }
+                Menu("Add") { additions }.fixedSize()
             }
-            if let other = session.companion, other.view.document != nil, other.editor != nil {
-                Button("Add Other Pane", action: session.addCompanion)
+        }
+    }
+
+    @ViewBuilder private var additions: some View {
+        Button("Add PDFs or Images…", action: importFiles)
+        Button("Blank Page") {
+            perform {
+                try session.book.insertBlank(after: selected)
+                selected = min(selected + 1, book.pages.count - 1)
             }
+        }
+        if let other = session.companion, other.view.document != nil, other.editor != nil {
+            Button("Add Other Pane", action: session.addCompanion)
         }
     }
 
@@ -358,7 +377,13 @@ struct BookPanel: View {
                         }.padding(7).background(
                             selected == index ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.06),
                             in: RoundedRectangle(cornerRadius: 8))
+                            .overlay {
+                                if selected == index {
+                                    RoundedRectangle(cornerRadius: 8).strokeBorder(.primary, lineWidth: 2)
+                                }
+                            }
                     }.buttonStyle(.plain)
+                        .accessibilityAddTraits(selected == index ? .isSelected : [])
                         .draggable(page.id.uuidString)
                         .dropDestination(for: String.self) { ids, _ in
                             guard !session.busy, let first = ids.first,
@@ -375,24 +400,10 @@ struct BookPanel: View {
     @ViewBuilder private var pageControls: some View {
         if book.pages.indices.contains(selected) {
             let item = book.pages[selected]
-            HStack {
-                Button("Earlier", systemImage: "arrow.left") { move(selected, to: selected - 1) }.disabled(
-                    selected == 0)
-                Button("Later", systemImage: "arrow.right") { move(selected, to: selected + 1) }.disabled(
-                    selected + 1 == book.pages.count)
-                Button("Rotate", systemImage: "rotate.right") {
-                    edit { $0.rotation = ($0.rotation + 90) % 360 }
-                }
-                Button("Duplicate") {
-                    var copy = item
-                    copy.id = UUID()
-                    perform {
-                        try session.book.change { $0.insert(copy, at: selected + 1) }
-                        selected += 1
-                    }
-                }
-                Button("Delete", role: .destructive) { perform { try session.book.change { $0.remove(at: selected) } } }
-                    .disabled(book.pages.count < 2)
+            ViewThatFits(in: .horizontal) {
+                pageActions(item)
+                pageActions(item).labelStyle(.titleOnly)
+                pageActions(item).labelStyle(.iconOnly)
             }.controlSize(.small)
             HStack {
                 Stepper(
@@ -413,6 +424,29 @@ struct BookPanel: View {
                 Button("Move") { transfer(true) }.disabled(book.pages.count == 1)
                 Text(settings.range.isEmpty ? "Selected page" : "Entered range").font(.caption)
             }
+        }
+    }
+
+    private func pageActions(_ item: BookPage) -> some View {
+        HStack {
+            Button("Earlier", systemImage: "arrow.left") { move(selected, to: selected - 1) }
+                .disabled(selected == 0).help("Move Page Earlier")
+            Button("Later", systemImage: "arrow.right") { move(selected, to: selected + 1) }
+                .disabled(selected + 1 == book.pages.count).help("Move Page Later")
+            Button("Rotate", systemImage: "rotate.right") {
+                edit { $0.rotation = ($0.rotation + 90) % 360 }
+            }.help("Rotate Page")
+            Button("Duplicate", systemImage: "plus.square.on.square") {
+                var copy = item
+                copy.id = UUID()
+                perform {
+                    try session.book.change { $0.insert(copy, at: selected + 1) }
+                    selected += 1
+                }
+            }.help("Duplicate Page")
+            Button("Delete", systemImage: "trash", role: .destructive) {
+                perform { try session.book.change { $0.remove(at: selected) } }
+            }.disabled(book.pages.count < 2).help("Delete Page")
         }
     }
 
@@ -445,7 +479,6 @@ struct BookPanel: View {
                 if settings.format == "JPEG" { Slider(value: $settings.jpeg, in: 0.2...1) { Text("Quality") } }
                 Text("One unencrypted image per page.").font(.caption)
             }
-            Spacer()
             if let preview {
                 Image(decorative: preview.thumbnail, scale: 2).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: 175)
@@ -454,11 +487,8 @@ struct BookPanel: View {
                     label + " · "
                         + ByteCountFormatter.string(
                             fromByteCount: Int64(preview.firstImageBytes ?? preview.bytes.count), countStyle: .file))
+                    .id("preview")
             }
-            if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
-            Button("Prepare Preview", action: prepare).disabled(indices?.isEmpty != false)
-            Button(settings.isPDF ? "Save New PDF…" : "Export Images…", action: save)
-                .buttonStyle(.borderedProminent).disabled(preview == nil)
         }
     }
 

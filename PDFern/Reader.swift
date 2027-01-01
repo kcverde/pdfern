@@ -5,16 +5,20 @@ import PDFKit
 // Only navigation inside the open document is supported in the reader.
 final class ReadingView: PDFView {
     var blockOutput: (() -> Bool)?
-    var blocksPrinting: Bool {
-        guard document?.allowsPrinting == true, blockOutput?() != true else { return true }
-        guard let editor = (delegate as? Reader)?.editor else { return false }
+    var blocksPrinting: Bool { printBlockReason != nil }
+    var printBlockReason: String? {
+        guard document?.allowsPrinting == true else { return "This PDF doesn’t allow printing." }
+        if blockOutput?() == true { return "Printing is unavailable while redaction marks are pending." }
+        guard let editor = (delegate as? Reader)?.editor else { return nil }
         // Printing draws the live page, including edits and previews that a PDF export omits.
         if editor.hasProvisionalPreviews || editor.review?.items.contains(where: \.unfinished) == true {
-            return true
+            return "Review suggested or unfinished answers before printing."
         }
         // A move temporarily hides the approved ink behind a nonprinting preview.
-        guard let preview = editor.pendingMark else { return false }
-        return editor.draft?.signatures?.contains { $0.id == preview.id } == true
+        if let preview = editor.pendingMark, editor.draft?.signatures?.contains(where: { $0.id == preview.id }) == true {
+            return "Apply or cancel the signature move before printing."
+        }
+        return nil
     }
 
     override func printView(_ sender: Any?) {
@@ -71,6 +75,31 @@ final class ReadingView: PDFView {
             self.down = (page, self.convert(point, to: page))
             return nil
         }
+    }
+
+    private(set) var inlineField: InlineField?
+
+    func beginInput(_ field: InlineField) {
+        inlineField = field
+        addSubview(field)
+        field.reposition()
+        window?.makeFirstResponder(field)
+    }
+
+    func endInput() {
+        inlineField?.abortEditing()
+        inlineField?.removeFromSuperview()
+        inlineField = nil
+    }
+
+    override func layout() {
+        super.layout()
+        inlineField?.reposition()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if (delegate as? Reader)?.editor?.handlePlacementKey(event) == true { return }
+        super.keyDown(with: event)
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -203,8 +232,10 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     private var recognitionMark: PDFAnnotation?
     private var indexedHits = Set<Int>()
 
+    var panelCollapsed = false
     var panel: Panel? {
         didSet {
+            panelCollapsed = false
             if panel != oldValue { editor?.cancelPreparation() }
             if panel == .scan { scans?.requestAll() }
             if oldValue == .scan && panel != .scan {
@@ -266,6 +297,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
             view.askSelection = { [weak self] in self?.askAboutSelection() }
         }
         view.acceptsDraggedFiles = false
+        view.clipsToBounds = true
         view.displayMode = mode
         view.displayBox = .cropBox
         view.pageBreakMargins = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
@@ -312,6 +344,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
         scans?.cancel()
         clearRecognitionMark()
         editor?.clearGuides()
+        view.endInput()
         view.onPageClick = nil
         view.onFieldDrag = nil
         debounce?.cancel()
@@ -335,6 +368,7 @@ final class Reader: NSObject, @MainActor PDFDocumentDelegate, @MainActor PDFView
     }
 
     @objc private func syncViewport() {
+        view.inlineField?.reposition()
         if let page = view.currentPage {
             let index = document.index(for: page)
             if index < document.pageCount { pageNumber = index + 1 }

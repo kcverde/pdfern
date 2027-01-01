@@ -13,7 +13,7 @@ private final class ReaderWindow: NSWindow {
     private var blocked: Bool { workspace?.canPrint == false }
 
     override func printWindow(_ sender: Any?) {
-        guard !blocked else { return }
+        guard !blocked else { workspace?.explainPrintBlock(); return }
         super.printWindow(sender)
     }
 
@@ -21,7 +21,7 @@ private final class ReaderWindow: NSWindow {
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "p",
             blocked
         {
-            NSSound.beep()
+            workspace?.explainPrintBlock()
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -249,11 +249,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.install(second, in: other)
             other.makeKeyAndOrderFront(nil)
         }
+        window.toolbarStyle = .expanded
+        window.toolbar = ReaderToolbar(workspace: workspace)
         window.contentView = NSHostingView(
             rootView: DropZone(open: open) {
-                ReaderScreen(
-                    reader: workspace.active, choose: self.choosePDF,
-                    workspace: workspace)
+                ReaderScreen(reader: workspace.active, workspace: workspace)
             })
     }
 
@@ -398,6 +398,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === gallery { gallery = nil }
+        window.toolbar = nil
         windows.removeValue(forKey: window)?.available.forEach { $0.close() }
         window.contentView = nil
     }

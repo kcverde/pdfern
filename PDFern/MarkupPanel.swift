@@ -9,7 +9,9 @@ struct MarkupPanel: View {
             VStack(alignment: .leading, spacing: 12) {
                 Picker("Tool", selection: $editor.markTool) {
                     ForEach(PageMark.Tool.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.onChange(of: editor.markTool) { if editor.markTool != .select { editor.clearDrawing() } }
+                }.onChange(of: editor.markTool) {
+                    if editor.markTool != .select || editor.placingMarkup { editor.clearDrawing() }
+                }
                 Picker("Color", selection: $editor.markInk) {
                     ForEach(PageMark.Ink.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                 }
@@ -24,6 +26,13 @@ struct MarkupPanel: View {
                 } else {
                     Text("Drag on the page to draw.")
                     Slider(value: $editor.markWidth, in: 1...8, step: 1) { Text("Stroke") }
+                }
+                if !editor.markTool.usesSelection, editor.markTool != .select, editor.markTool != .pen {
+                    Button("Place with Keyboard", action: editor.placeMarkup)
+                        .disabled(editor.markTool.needsText && editor.markText.isEmpty)
+                    if editor.placingMarkup {
+                        Text("Move with arrow keys. Return places the mark. Esc cancels.").font(.callout)
+                    }
                 }
                 Divider()
                 if let mark = editor.selectedMark {

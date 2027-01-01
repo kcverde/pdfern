@@ -5,6 +5,7 @@ struct AskPanel: View {
     @State private var provider = Provider.excerpts
     @State private var model = ""
     @State private var key = ""
+    @State private var showingCredentials = true
     @State private var question = ""
     @State private var action = ReadingRequest.Action.question
     @State private var useSelection = false
@@ -25,7 +26,7 @@ struct AskPanel: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text("Ask PDF").font(.headline)
+                Text("Ask PDF").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("Done") { reader.panel = nil }
             }
@@ -40,12 +41,16 @@ struct AskPanel: View {
                         }
                     }
                     if provider.cloud {
-                        TextField("Model ID", text: $model)
-                        SecureField("API key or use saved key", text: $key)
-                        HStack {
-                            Button("Save in Keychain") { credentials(save: true) }.disabled(key.isEmpty)
-                            Button("Forget") { credentials(save: false) }
-                        }.controlSize(.small)
+                        DisclosureGroup("Model and API Key", isExpanded: $showingCredentials) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                TextField("Model ID", text: $model)
+                                SecureField("API key or use saved key", text: $key)
+                                HStack {
+                                    Button("Save in Keychain") { credentials(save: true) }.disabled(key.isEmpty)
+                                    Button("Forget") { credentials(save: false) }
+                                }.controlSize(.small)
+                            }.padding(.top, 6)
+                        }
                         Text(
                             "Requests may incur charges. Check your provider’s data retention policy before sending."
                         ).font(.caption)
@@ -106,7 +111,7 @@ struct AskPanel: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(14).frame(width: 310)
+        }.padding(14)
             .onAppear {
                 range = String(reader.pageNumber)
                 useSelection = reader.view.currentSelection != nil
@@ -127,6 +132,7 @@ struct AskPanel: View {
             .onChange(of: reader.editor?.draft?.answers) { resetAnswer() }
             .onChange(of: provider) {
                 cancel()
+                showingCredentials = true
                 model = ""
                 key = ""
                 result = nil

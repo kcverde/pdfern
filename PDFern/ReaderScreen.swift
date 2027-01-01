@@ -3,22 +3,26 @@ import SwiftUI
 
 struct ReaderScreen: View {
     @Bindable var reader: Reader
-    let choose: () -> Void
     var workspace: ReadingWindow? = nil
-    @Environment(\.colorSchemeContrast) private var contrast
-    @State private var number = ""
-    @FocusState private var editingPage: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                controls()
-                controls().labelStyle(.titleOnly)
-                controls(compact: true).labelStyle(.titleOnly)
-                controls(compact: true).labelStyle(.iconOnly).controlSize(.small)
-            }
             if let editor = reader.editor, editor.showing || editor.hasDraft {
                 EditBar(editor: editor)
+            }
+            if reader.editor == nil {
+                Label("Read Only", systemImage: "lock").font(.callout).padding(.vertical, 6)
+                    .help(
+                        reader.canSaveAs
+                            ? "Use Save PDF Copy to create a separate PDF."
+                            : "Editing and saving copies are unavailable for this document or its permissions."
+                    )
+            }
+            if let workspace, workspace.showPrintNotice, let reason = workspace.printBlockReason {
+                HStack {
+                    Label(reason, systemImage: "printer")
+                    Button("Dismiss") { workspace.showPrintNotice = false }
+                }.padding(6)
             }
             if let editor = reader.editor, editor.preparing {
                 HStack {
@@ -28,194 +32,110 @@ struct ReaderScreen: View {
                 }.padding(.bottom, 6)
             }
             Divider()
-            HStack(spacing: 0) {
-                if let panel = reader.panel, panel != .ask, reader.editor?.inspector == nil {
-                    if panel == .pages {
-                        Thumbnails(view: reader.view).frame(width: 174)
-                    } else if panel == .scan, let scans = reader.scans {
-                        ScanPanel(reader: reader, scans: scans).frame(width: 292)
-                    } else {
-                        SearchPanel(reader: reader).frame(width: 258)
+            GeometryReader { area in
+                let compact = area.size.width < (workspace?.secondary == nil ? 860 : 1100)
+                HStack(spacing: 0) {
+                    if let panel = reader.panel, panel != .ask, reader.editor?.inspector == nil {
+                        ReaderPanel(reader: reader, compact: compact, leading: true) {
+                            if panel == .pages {
+                                Thumbnails(view: reader.view).frame(width: 174)
+                            } else if panel == .scan, let scans = reader.scans {
+                                ScanPanel(reader: reader, scans: scans).frame(width: 292)
+                            } else {
+                                SearchPanel(reader: reader).frame(width: 258)
+                            }
+                        }.id(panel)
                     }
-                    Divider()
-                }
-                Group {
-                    if let workspace {
-                        SplitCanvas(workspace: workspace)
-                    } else {
-                        PageCanvas(view: reader.view)
+                    Group {
+                        if let workspace {
+                            SplitCanvas(workspace: workspace)
+                        } else {
+                            PageCanvas(view: reader.view)
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(-1)
+                    if reader.panel == .ask {
+                        ReaderPanel(reader: reader, compact: compact, leading: false) {
+                            AskPanel(reader: reader).id(ObjectIdentifier(reader)).frame(width: 320)
+                        }
+                    } else if let editor = reader.editor, editor.inspector != nil {
+                        ReaderPanel(reader: reader, compact: compact, leading: false) {
+                            AssistantPanel(
+                                editor: editor, saveAs: { reader.saveAs() }, editFields: reader.adjustFields
+                            )
+                            .id(ObjectIdentifier(editor))
+                            .frame(width: 310)
+                        }.id(editor.inspector)
                     }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(-1)
-                if reader.panel == .ask {
-                    Divider()
-                    AskPanel(reader: reader).id(ObjectIdentifier(reader)).frame(width: 320)
-                } else if let editor = reader.editor, editor.inspector != nil {
-                    Divider()
-                    AssistantPanel(editor: editor, saveAs: { reader.saveAs() }, editFields: reader.adjustFields)
-                        .id(ObjectIdentifier(editor))
-                        .frame(width: 310)
                 }
             }
         }
+        .alert(
+            "PDFern",
+            isPresented: Binding(
+                get: { reader.editor?.message != nil },
+                set: { if !$0 { reader.editor?.message = nil } })
+        ) {
+            Button("OK") { reader.editor?.message = nil }
+        } message: {
+            Text(reader.editor?.message ?? "")
+        }
+        .onChange(of: workspace?.canPrint) {
+            if workspace?.canPrint == true { workspace?.showPrintNotice = false }
+        }
         .sheet(item: $reader.saveSession) { session in SavePanel(session: session) }
         .sheet(item: $reader.book) { session in BookPanel(session: session) }
-        .onChange(of: ObjectIdentifier(reader)) {
-            number = String(reader.pageNumber)
-            editingPage = false
-        }
         .onChange(of: reader.editor?.hasRedactions) {
             if reader.editor?.hasRedactions == true && reader.panel == .ask { reader.panel = nil }
         }
         .onChange(of: reader.editor?.vault.profiles) { reader.editor?.profileDidChange() }
         .onChange(of: reader.panel) { if reader.panel != nil { reader.editor?.inspector = nil } }
+        .onChange(of: reader.editor?.selectedReviewID) {
+            if reader.editor?.inspector == .review { reader.panelCollapsed = false }
+        }
         .onChange(of: reader.editor?.inspector) {
+            reader.panelCollapsed = false
             if reader.editor?.inspector != nil {
                 if reader.panel == .search { reader.query = "" }
                 reader.panel = nil
             }
         }
-        .onChange(of: reader.pageNumber, initial: true) { number = String(reader.pageNumber) }
-        .onChange(of: editingPage) { if !editingPage { number = String(reader.pageNumber) } }
+    }
+}
+
+// Keep the inspector mounted while collapsed so an unfinished question, profile or signature survives.
+private struct ReaderPanel<Content: View>: View {
+    let reader: Reader
+    let compact: Bool
+    let leading: Bool
+    @ViewBuilder let content: () -> Content
+    private var collapsed: Bool { compact && reader.panelCollapsed }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if !leading { edge }
+            content()
+                .frame(width: collapsed ? 0 : nil)
+                .clipped().allowsHitTesting(!collapsed).disabled(collapsed).accessibilityHidden(collapsed)
+            if leading { edge }
+        }
+        .onChange(of: compact) { if !compact { reader.panelCollapsed = false } }
     }
 
-    private func tool(
-        _ name: String, _ symbol: String, active: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).frame(width: 25, height: 27)
-                .foregroundStyle(.primary)
-                .background(
-                    active ? Color.accentColor.opacity(contrast == .increased ? 0.32 : 0.16) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 5)
-                )
-                .overlay {
-                    if active {
-                        RoundedRectangle(cornerRadius: 5).stroke(
-                            .primary, lineWidth: contrast == .increased ? 2 : 1)
-                    }
-                }
-        }.buttonStyle(.borderless).accessibilityLabel(name).help(name)
-            .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    private func controls(compact: Bool = false) -> some View {
-        HStack(spacing: compact ? 3 : 5) {
-            if !compact {
-                tool("Open PDF (⌘O)", "folder", action: choose)
-                Divider().frame(height: 18)
-            }
-            tool("Thumbnails (⌘1)", "sidebar.left", active: reader.panel == .pages, action: reader.togglePages)
-            Spacer()
-            if reader.document.pageCount > 1 {
-                tool("Previous Page", "chevron.up") { reader.view.goToPreviousPage(nil) }
-                    .disabled(!reader.hasPrevious)
-                TextField("Page", text: $number)
-                    .textFieldStyle(.roundedBorder).multilineTextAlignment(.center)
-                    .frame(width: compact ? 44 : 56).focused($editingPage).accessibilityLabel("Page number")
-                    .onExitCommand {
-                        editingPage = false
-                        number = String(reader.pageNumber)
-                        reader.view.window?.makeFirstResponder(reader.view)
-                    }
-                    .onSubmit {
-                        if let target = Int(number.trimmingCharacters(in: .whitespaces)) { reader.go(to: target) }
-                        number = String(reader.pageNumber)
-                        editingPage = false
-                        reader.view.window?.makeFirstResponder(reader.view)
-                    }
-                Text("of \(reader.document.pageCount)").foregroundStyle(.secondary).monospacedDigit().fixedSize()
-                tool("Next Page", "chevron.down") { reader.view.goToNextPage(nil) }
-                    .disabled(!reader.hasNext)
-                Divider().frame(height: 18).padding(.horizontal, 4)
-            }
-            if !compact {
-                tool("Zoom Out", "minus.magnifyingglass") { reader.view.zoomOut(nil) }
-            }
-            Menu {
-                if compact {
-                    Button("Zoom In") { reader.view.zoomIn(nil) }
-                    Button("Zoom Out") { reader.view.zoomOut(nil) }
-                    Divider()
-                }
-                Button("Fit Page") { reader.fitPage() }
-                Button("Fit Width", action: reader.fitWidth)
-                Divider()
-                ForEach([50, 75, 100, 125, 150, 200, 400], id: \.self) { size in
-                    Button("\(size)%") {
-                        reader.view.autoScales = false
-                        reader.view.scaleFactor = CGFloat(size) / 100
-                    }
-                }
+    @ViewBuilder private var edge: some View {
+        if compact {
+            Button {
+                reader.panelCollapsed.toggle()
+                if collapsed { reader.view.window?.makeFirstResponder(reader.view) }
             } label: {
-                Text("\(reader.zoom)%").monospacedDigit()
-            }
-            .menuStyle(.borderlessButton).frame(width: 64).help("Zoom").accessibilityLabel("Zoom")
-            .accessibilityValue("\(reader.zoom) percent")
-            if !compact {
-                tool("Zoom In", "plus.magnifyingglass") { reader.view.zoomIn(nil) }
-            }
-            Spacer()
-            Menu {
-                Picker("Page Layout", selection: $reader.mode) {
-                    Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
-                    Text("Single Page").tag(PDFDisplayMode.singlePage)
-                    Text("Facing Pages").tag(PDFDisplayMode.twoUp)
-                    Text("Facing Continuous").tag(PDFDisplayMode.twoUpContinuous)
-                }
-            } label: {
-                Image(systemName: "rectangle.split.2x1")
-            }
-            .menuStyle(.borderlessButton).frame(width: 36).accessibilityLabel("Page layout").help("Page layout")
-            tool("Find (⌘F)", "magnifyingglass", active: reader.panel == .search, action: reader.showSearch)
-            if reader.scans != nil {
-                tool(
-                    "Recognized Text and Fields (⌘2)", "text.viewfinder", active: reader.panel == .scan,
-                    action: reader.toggleScan)
-            }
-            Menu {
-                if let editor = reader.editor {
-                    Button("Markup…", systemImage: "pencil.tip") { editor.openInspector(.markup) }
-                        .disabled(editor.hasRedactions)
-                    Button("Organize & Export…", systemImage: "rectangle.grid.2x2") {
-                        reader.organize(beside: workspace?.available.first { $0 !== reader })
-                    }.disabled(editor.hasRedactions)
-                }
-                Button("Ask PDF…", systemImage: "text.bubble", action: reader.ask)
-                    .disabled(
-                        reader.editor?.hasRedactions == true || reader.document.isEncrypted
-                            || !reader.document.allowsCopying)
-                if let workspace {
-                    Button(
-                        workspace.secondary == nil ? "Open Beside…" : "Separate Windows",
-                        systemImage: "rectangle.split.2x1"
-                    ) {
-                        if workspace.secondary == nil { workspace.split?() } else { workspace.separate?() }
-                    }
-                }
-                if let editor = reader.editor {
-                    Divider()
-                    Button(Application.Command.redact.rawValue, systemImage: "rectangle.dashed") {
-                        editor.openInspector(.redact)
-                    }.disabled(!reader.document.allowsCopying || !reader.document.allowsPrinting)
-                }
-            } label: {
-                Label("Tools", systemImage: "wrench.and.screwdriver")
-            }.fixedSize()
-            if let editor = reader.editor {
-                EditTools(editor: editor)
-            } else {
-                Label("Read Only", systemImage: "lock").font(.callout).help(
-                    reader.canSaveAs ? "Use Save PDF Copy to create a separate PDF." :
-                    "Editing and saving copies are unavailable for this document or its permissions.")
-            }
-            if let workspace {
-                tool("Print (⌘P)", "printer", action: workspace.printDocument)
-                    .disabled(!workspace.canPrint)
-            }
-            Button("Save PDF Copy…", systemImage: "square.and.arrow.down") { reader.saveAs() }
-                .fixedSize().disabled(!reader.canSaveAs).help("Save a separate PDF (⇧⌘S)")
-        }.padding(.horizontal, compact ? 8 : 14).frame(height: 46)
+                Image(systemName: leading == collapsed ? "chevron.right" : "chevron.left")
+                    .frame(width: 24, height: 40).contentShape(Rectangle())
+            }.buttonStyle(.borderless)
+                .accessibilityLabel(collapsed ? "Expand panel" : "Collapse panel")
+                .help(collapsed ? "Expand panel" : "Collapse panel")
+                .frame(maxHeight: .infinity).background(.quaternary)
+        } else {
+            Divider()
+        }
     }
 }
 
@@ -279,7 +199,8 @@ private struct SearchPanel: View {
             Divider()
             if let scans = reader.scans, !scans.ready {
                 Text(
-                    scans.running ? "Recognizing text · \(scans.pending) pages left" : "Recognition incomplete"
+                    scans.running
+                        ? "Recognizing text · \(scans.pending) pages left" : "Recognition incomplete"
                 )
                 .font(.caption).padding(6)
             }

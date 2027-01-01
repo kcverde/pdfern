@@ -229,6 +229,37 @@ final class RecognitionTests: XCTestCase {
         XCTAssertNil(editor.draft?.answers.fields["email"])
     }
 
+    func testInlineScanFieldLeavesDragHandlesAvailable() async throws {
+        let reader = try open(sample())
+        let window = NSWindow(
+            contentRect: reader.view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = reader.view
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        let scan = try await waitForIndex(reader)
+        let editor = try XCTUnwrap(reader.editor)
+        let field = try XCTUnwrap(scan.fields.first)
+        reader.toggleScan()
+        editor.inspectFields(0)
+        editor.fill(field, on: 0)
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        let rect = reader.view.convert(scan.pageRect(field.unit), from: page)
+        let documentView = try XCTUnwrap(reader.view.documentView)
+        let input = try XCTUnwrap(reader.view.inlineField)
+        for x in [rect.minX + 3, rect.maxX - 3] {
+            let point = reader.view.convert(CGPoint(x: x, y: rect.midY), to: nil)
+            let hit = try XCTUnwrap(reader.view.hitTest(point))
+            XCTAssertTrue(hit === documentView || hit.isDescendant(of: documentView))
+        }
+        let middle = reader.view.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+        let hit = try XCTUnwrap(reader.view.hitTest(middle))
+        XCTAssertTrue(hit === input || hit.isDescendant(of: input))
+    }
+
     func testScanSearchCorrectionAndTemplateReuse() async throws {
         let url = try sample()
         let bytes = try Data(contentsOf: url)
@@ -254,6 +285,16 @@ final class RecognitionTests: XCTestCase {
         reader.showSearch()
         XCTAssertFalse(editor.addingField)
         reader.toggleScan()
+        editor.addField()
+        let enter = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        reader.view.keyDown(with: enter)
+        XCTAssertFalse(editor.addingField)
+        XCTAssertEqual(editor.blanks(0).count, scan.fields.count + 1)
+        XCTAssertEqual(editor.chosen, editor.blanks(0).last?.id)
+        editor.undo()
+        XCTAssertEqual(editor.blanks(0), scan.fields)
         var fields = editor.blanks(0)
         let first = try XCTUnwrap(fields.first)
         editor.fill(first, on: 0)

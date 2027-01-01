@@ -339,10 +339,17 @@ private struct ReviewPanel: View {
     }
 
     var body: some View {
+        GeometryReader { proxy in
+            content(compact: proxy.size.height < 420)
+        }
+    }
+
+    @ViewBuilder private func content(compact: Bool) -> some View {
         if let review = editor.review, let answers = editor.draft?.answers {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label(review.name, systemImage: "person.circle").fontWeight(.semibold)
+                        .lineLimit(2).truncationMode(.middle).help(review.name)
                     Spacer()
                     Button("Run Autofill Again…") { editor.openInspector(.setup) }
                 }
@@ -350,8 +357,12 @@ private struct ReviewPanel: View {
                 let exceptions = review.exceptions
                 let resolved = review.items.count - ready.count - exceptions.count
                 let complete = resolved == review.items.count
+                let overview = VStack(alignment: .leading, spacing: 10) {
+                    summary(review, exceptionCount: exceptions.count, readyCount: ready.count)
+                }
                 HStack {
                     Text(review.engine ?? "Basic matching").font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if !complete {
                         Button("Previous unanswered field", systemImage: "chevron.up") { editor.stepReview(-1) }
@@ -362,47 +373,12 @@ private struct ReviewPanel: View {
                             .labelStyle(.iconOnly).help("Next unanswered field (⌃⌘↓)")
                     }
                 }
-                if let message = editor.learningConfirmation {
-                    Label(message, systemImage: "checkmark.circle")
-                }
-                if !editor.reviewIsCurrent && !complete {
-                    if editor.vault.profile(review.profileID) != nil {
-                        VStack(alignment: .leading) {
-                            Label("Profile changed. Refresh to match locally without session files or instructions.",
-                                  systemImage: "exclamationmark.triangle").foregroundStyle(scheme.reviewWarning)
-                            Button("Refresh Autofill") {
-                                do { try editor.refreshAutofill() } catch { editor.message = error.localizedDescription }
-                            }.disabled(!editor.canStartMatching)
-                        }
-                    } else {
-                        Text("Profile unavailable. Choose another profile to run Autofill.").foregroundStyle(
-                            scheme.reviewWarning)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    if complete {
-                        Text(review.items.count == 1 ? "1 answer reviewed" : "All \(review.items.count) answers reviewed")
-                    } else {
-                        let attention = exceptions.count + (editor.reviewIsCurrent ? 0 : ready.count)
-                        if attention > 0 {
-                            Text(attention == 1 ? "1 answer needs your attention" : "\(attention) answers need your attention")
-                        }
-                        if editor.reviewIsCurrent && !ready.isEmpty {
-                            Text(ready.count == 1 ? "1 suggestion ready to accept" : "\(ready.count) suggestions ready to accept")
-                                .font(attention == 0 ? .headline : .callout)
-                        }
-                    }
-                }.font(.headline).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                if editor.hasProvisionalPreviews {
-                    Text("Blue suggestions stay out of your PDF until you accept them.")
-                        .font(.callout).foregroundStyle(scheme.suggestedAnswer)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                if !compact { overview }
                 Divider()
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
+                            if compact { overview.id(review.profileID) }
                             TodayActions(editor: editor)
                             rows(exceptions, answers: answers)
                             if !ready.isEmpty {
@@ -423,6 +399,9 @@ private struct ReviewPanel: View {
                         }
                     }.onChange(of: complete, initial: true) {
                         showResolved = complete
+                        if compact && complete { proxy.scrollTo(review.profileID, anchor: .top) }
+                    }.onChange(of: editor.reviewIsCurrent) {
+                        if compact && !editor.reviewIsCurrent { proxy.scrollTo(review.profileID, anchor: .top) }
                     }.onChange(of: editor.selectedReviewID, initial: true) {
                         if let id = editor.selectedReviewID {
                             if !showResolved && !review.pending.contains(where: { $0.id == id }) {
@@ -447,13 +426,6 @@ private struct ReviewPanel: View {
                     }.buttonStyle(.borderedProminent)
                 }
                 if complete {
-                    if !editor.learningItems.isEmpty {
-                        Button("Review Profile Updates…") { editor.inspector = .learn }
-                    }
-                    if editor.requiredBlanks > 0 {
-                        Label("Required fields left blank: \(editor.requiredBlanks). Complete them before signing or export a draft.",
-                              systemImage: "exclamationmark.triangle").foregroundStyle(scheme.reviewWarning)
-                    }
                     HStack {
                         Button("Sign…") { editor.openInspector(.sign) }
                         Button("Save PDF Copy…", action: saveAs)
@@ -463,7 +435,56 @@ private struct ReviewPanel: View {
             }.padding(14)
         } else {
             Button("Choose Profile…") { editor.openInspector(.setup) }.padding()
-            Spacer()
+        }
+    }
+
+    @ViewBuilder private func summary(_ review: Review, exceptionCount: Int, readyCount: Int) -> some View {
+        let complete = exceptionCount + readyCount == 0
+        if let message = editor.learningConfirmation {
+            Label(message, systemImage: "checkmark.circle")
+        }
+        if !editor.reviewIsCurrent && !complete {
+            if editor.vault.profile(review.profileID) != nil {
+                VStack(alignment: .leading) {
+                    Label("Profile changed. Refresh to match locally without session files or instructions.",
+                          systemImage: "exclamationmark.triangle").foregroundStyle(scheme.reviewWarning)
+                    Button("Refresh Autofill") {
+                        do { try editor.refreshAutofill() } catch { editor.message = error.localizedDescription }
+                    }.disabled(!editor.canStartMatching)
+                }
+            } else {
+                Text("Profile unavailable. Choose another profile to run Autofill.").foregroundStyle(
+                    scheme.reviewWarning)
+            }
+        }
+        VStack(alignment: .leading, spacing: 3) {
+            if complete {
+                Text(review.items.count == 1 ? "1 answer reviewed" : "All \(review.items.count) answers reviewed")
+            } else {
+                let attention = exceptionCount + (editor.reviewIsCurrent ? 0 : readyCount)
+                if attention > 0 {
+                    Text(attention == 1 ? "1 answer needs your attention" : "\(attention) answers need your attention")
+                }
+                if editor.reviewIsCurrent && readyCount > 0 {
+                    Text(readyCount == 1 ? "1 suggestion ready to accept" : "\(readyCount) suggestions ready to accept")
+                        .font(attention == 0 ? .headline : .callout)
+                }
+            }
+        }.font(.headline).fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+        if editor.hasProvisionalPreviews {
+            Text("Suggestions with a dashed underline stay out of your PDF until you accept them.")
+                .font(.callout).foregroundStyle(scheme.suggestedAnswer)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if complete {
+            if !editor.learningItems.isEmpty {
+                Button("Review Profile Updates…") { editor.inspector = .learn }
+            }
+            if editor.requiredBlanks > 0 {
+                Label("Required fields left blank: \(editor.requiredBlanks). Complete them before signing or export a draft.",
+                      systemImage: "exclamationmark.triangle").foregroundStyle(scheme.reviewWarning)
+            }
         }
     }
 }

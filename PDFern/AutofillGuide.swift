@@ -52,16 +52,18 @@ struct AutofillGuide: View {
 
 extension Editor {
     var editingLabel: String {
+        let label: String
         switch target {
         case .field(let name):
-            guard let field = fields.first(where: { $0.id == name }) else { return name }
+            guard let field = editingField else { return name }
             let title = review?.items.first(where: { $0.id == name })?.label ?? field.hint ?? name
-            return "\(title), page \(field.page + 1)" + (field.required ? ", required" : "")
+            label = "\(title), page \(field.page + 1)" + (field.required ? ", required" : "")
         case .text(let id):
-            return review?.items.first(where: { $0.overlay == id })?.label
+            label = review?.items.first(where: { $0.overlay == id })?.label
                 ?? "Text on page \(currentPageIndex+1)"
         case nil: return "Answer"
         }
+        return editingSuggestion ? "Suggestion · " + label : label
     }
 
     var canStartMatching: Bool {

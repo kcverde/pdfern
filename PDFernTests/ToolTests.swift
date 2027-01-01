@@ -323,7 +323,7 @@ final class ToolTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader))
         window.makeKeyAndOrderFront(nil)
         defer {
             window.close()
@@ -341,6 +341,16 @@ final class ToolTests: XCTestCase {
         try session.book.change { $0[0].rotation = 90 }
         let arrangement = session.book.arrangement
         try await Task.sleep(for: .milliseconds(350))
+        let compact = NSSize(width: 660, height: 430)
+        sheet.setContentSize(compact)
+        try await Task.sleep(for: .milliseconds(150))
+        let content = try XCTUnwrap(sheet.contentView)
+        XCTAssertEqual(content.bounds.size, compact)
+        if checkVisibleLabels {
+            let labels = try await visibleText(in: content, rect: content.bounds)
+            XCTAssertTrue(labels.contains("Prepare Preview"), labels)
+            XCTAssertTrue(labels.contains("Done"), labels)
+        }
         let started = expectation(description: "Detached worker started")
         let gate = DispatchSemaphore(value: 0)
         session.run("Adding files…") { _ in
@@ -534,6 +544,73 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(pdf.pageCount, 2)
         XCTAssertEqual(Form.widgets(pdf).count, 8)
         XCTAssertThrowsError(try book.transfer(IndexSet(0..<2), move: true))
+    }
+
+    func testKeyboardPlacementAndSignatureApproval() throws {
+        let reader = try requiredForm()
+        let window = NSWindow(
+            contentRect: reader.view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = reader.view
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.close()
+            reader.close()
+        }
+        let editor = try XCTUnwrap(reader.editor)
+        let page = try XCTUnwrap(reader.document.page(at: 0))
+        func key(_ value: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: false, keyCode: code))
+        }
+        let right = try key("\u{f703}", 124, [.shift, .numericPad, .function])
+        let up = try key("\u{f700}", 126, [.numericPad, .function])
+        let enter = try key("\r", 36)
+        let escape = try key("\u{1b}", 53)
+        XCTAssertFalse(editor.handlePlacementKey(right))
+        editor.place()
+        let guide = try XCTUnwrap(page.annotations.last)
+        XCTAssertFalse(guide.shouldPrint)
+        let initial = guide.bounds
+        XCTAssertFalse(editor.handlePlacementKey(try key("\u{f700}", 126, .command)))
+        window.sendEvent(right)
+        window.sendEvent(up)
+        XCTAssertEqual(page.annotations.last?.bounds, initial.offsetBy(dx: 10, dy: 1))
+        XCTAssertNil(editor.draft)
+        window.sendEvent(escape)
+        XCTAssertFalse(editor.placing)
+        XCTAssertNil(editor.target)
+        editor.place()
+        window.sendEvent(enter)
+        XCTAssertNotNil(editor.target)
+        editor.update("Keyboard text")
+        editor.finish()
+        XCTAssertEqual(editor.draft?.answers.overlays.first?.text, "Keyboard text")
+        XCTAssertEqual(editor.draft?.undo.count, 1)
+
+        editor.openInspector(.markup)
+        editor.markTool = .oval
+        editor.placeMarkup()
+        window.sendEvent(up)
+        window.sendEvent(enter)
+        XCTAssertEqual(editor.selectedMark?.tool, .oval)
+        XCTAssertEqual(editor.marks.count, 1)
+        editor.undo()
+        XCTAssertTrue(editor.marks.isEmpty)
+
+        editor.openInspector(.sign)
+        let original = VisualSignature(
+            art: try .typed("Example"), page: 0, bounds: CGRect(x: 45, y: 85, width: 144, height: 36))
+        editor.previewMark(original)
+        window.sendEvent(right)
+        XCTAssertEqual(editor.pendingMark?.bounds, original.bounds.offsetBy(dx: 10, dy: 0))
+        XCTAssertFalse(editor.handlePlacementKey(enter))
+        XCTAssertThrowsError(try editor.approveMark(), "Required field is blank")
+        XCTAssertNil(editor.draft?.signatures)
+        window.sendEvent(escape)
+        XCTAssertNil(editor.pendingMark)
+        XCTAssertTrue(editor.flush())
     }
 
     func testMarkupRevokesSignatureAndOrganizerBlocksAppliedMark() throws {

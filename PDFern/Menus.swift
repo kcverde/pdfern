@@ -1,4 +1,4 @@
-import AppKit
+import PDFKit
 
 #if SIGNED_UPDATES
     import Sparkle
@@ -25,6 +25,10 @@ extension Application: NSMenuItemValidation {
         case previousHit = "Find Previous"
         case pages = "Toggle Thumbnails"
         case scan = "Recognized Text and Fields"
+        case continuous = "Continuous"
+        case single = "Single Page"
+        case facing = "Facing Pages"
+        case facingContinuous = "Facing Continuous"
         case larger = "Zoom In"
         case smaller = "Zoom Out"
         case actual = "Actual Size"
@@ -36,6 +40,8 @@ extension Application: NSMenuItemValidation {
         case last = "Last Page"
         case back = "Back"
         case forward = "Forward"
+
+        static let layouts: [Command] = [.continuous, .single, .facing, .facingContinuous]
 
         var key: String {
             switch self {
@@ -49,7 +55,7 @@ extension Application: NSMenuItemValidation {
             case .organize: "4"
             case .ask: "5"
             case .compare: "6"
-            case .separate, .redact: ""
+            case .separate, .redact, .continuous, .single, .facing, .facingContinuous: ""
             case .find: "f"
             case .nextHit, .previousHit: "g"
             case .pages: "1"
@@ -87,6 +93,7 @@ extension Application: NSMenuItemValidation {
                 let item = menu.addItem(
                     withTitle: command.rawValue, action: #selector(runCommand(_:)), keyEquivalent: command.key)
                 item.target = self
+                item.representedObject = command
                 if [.next, .previous, .sign].contains(command) {
                     item.keyEquivalentModifierMask = [.command, .option]
                 }
@@ -127,7 +134,16 @@ extension Application: NSMenuItemValidation {
         edit.addItem(.separator())
         commands(edit, [.find, .nextHit, .previousHit])
         let view = menu("View")
-        commands(view, [.pages, .scan, .larger, .smaller, .actual, .fit, .width])
+        commands(view, [.pages, .scan])
+        let layout = NSMenu(title: "Page Layout")
+        view.addItem(withTitle: layout.title, action: nil, keyEquivalent: "").submenu = layout
+        commands(layout, Command.layouts)
+        view.addItem(.separator())
+        commands(view, [.larger, .smaller, .actual, .fit, .width])
+        view.addItem(.separator())
+        add(view, "Show Toolbar", "t", #selector(NSWindow.toggleToolbarShown(_:)))
+        view.items.last?.keyEquivalentModifierMask = [.command, .option]
+        add(view, "Customize Toolbar…", "", #selector(NSWindow.runToolbarCustomizationPalette(_:)))
         view.addItem(.separator())
         add(view, "Enter Full Screen", "f", #selector(NSWindow.toggleFullScreen(_:)))
         view.items.last?.keyEquivalentModifierMask = [.control, .command]
@@ -175,29 +191,7 @@ extension Application: NSMenuItemValidation {
         if item.action == #selector(undo(_:)) { return active?.editor?.canUndo == true }
         if item.action == #selector(redo(_:)) { return active?.editor?.canRedo == true }
         guard item.action == #selector(runCommand(_:)) else { return true }
-        guard let reader = active, let command = Command(rawValue: item.title) else { return false }
-        switch command {
-        case .save:
-            return reader.editor?.hasDraft == true && reader.editor?.exporting == false
-        case .saveAs, .export: return reader.canSaveAs
-        case .printDocument: return current?.canPrint == true
-        case .redact:
-            return reader.editor != nil && reader.document.allowsCopying && reader.document.allowsPrinting
-        case .review: return reader.editor?.review != nil && reader.editor?.hasRedactions == false
-        case .fill, .sign, .autofill, .markup, .organize: return reader.editor?.hasRedactions == false
-        case .ask:
-            return reader.editor?.hasRedactions != true && !reader.document.isEncrypted
-                && reader.document.allowsCopying
-        case .compare: return current?.secondary == nil
-        case .separate: return current?.secondary != nil
-        case .scan: return reader.scans != nil
-        case .nextHit, .previousHit: return !reader.hits.isEmpty
-        case .back: return reader.view.canGoBack
-        case .forward: return reader.view.canGoForward
-        case .next, .last: return reader.hasNext
-        case .previous, .first: return reader.hasPrevious
-        default: return true
-        }
+        return current?.validateCommand(item) == true
     }
 
     @objc func undo(_ sender: Any?) {
@@ -210,14 +204,60 @@ extension Application: NSMenuItemValidation {
     }
 
     @objc private func runCommand(_ item: NSMenuItem) {
-        guard let reader = active, !reader.hasModalSheet, let command = Command(rawValue: item.title) else {
-            return
+        if let command = item.representedObject as? Command { current?.run(command) }
+    }
+}
+
+// Menu bar, toolbar, and overflow items all target the active pane of the same window.
+extension ReadingWindow {
+    func validateCommand(_ item: NSMenuItem) -> Bool {
+        guard let command = item.representedObject as? Application.Command else { return false }
+        switch command {
+        case .pages: item.title = active.panel == .pages ? "Hide Thumbnails" : "Show Thumbnails"
+        case .continuous: item.state = active.mode == .singlePageContinuous ? .on : .off
+        case .single: item.state = active.mode == .singlePage ? .on : .off
+        case .facing: item.state = active.mode == .twoUp ? .on : .off
+        case .facingContinuous: item.state = active.mode == .twoUpContinuous ? .on : .off
+        default: break
         }
+        return canRun(command)
+    }
+
+    func canRun(_ command: Application.Command) -> Bool {
+        let reader = active
+        guard !reader.hasModalSheet else { return false }
+        switch command {
+        case .save:
+            return reader.editor?.hasDraft == true && reader.editor?.exporting == false
+        case .saveAs, .export: return reader.canSaveAs
+        case .printDocument: return canPrint
+        case .redact:
+            return reader.editor != nil && reader.document.allowsCopying && reader.document.allowsPrinting
+        case .review: return reader.editor?.review != nil && reader.editor?.hasRedactions == false
+        case .fill, .sign, .autofill, .markup, .organize: return reader.editor?.hasRedactions == false
+        case .ask:
+            return reader.editor?.hasRedactions != true && !reader.document.isEncrypted
+                && reader.document.allowsCopying
+        case .compare: return secondary == nil
+        case .separate: return secondary != nil
+        case .scan: return reader.scans != nil
+        case .nextHit, .previousHit: return !reader.hits.isEmpty
+        case .back: return reader.view.canGoBack
+        case .forward: return reader.view.canGoForward
+        case .next, .last: return reader.hasNext
+        case .previous, .first: return reader.hasPrevious
+        default: return true
+        }
+    }
+
+    func run(_ command: Application.Command) {
+        guard canRun(command) else { return }
+        let reader = active
         switch command {
         case .save: reader.editor?.saveWorkingCopy()
         case .saveAs: reader.saveAs()
         case .export: reader.saveAs(.png)
-        case .printDocument: current?.printDocument()
+        case .printDocument: printDocument()
         case .fill:
             reader.editor?.inspector = nil
             if reader.editor?.showing == false { reader.editor?.toggle() }
@@ -226,15 +266,19 @@ extension Application: NSMenuItemValidation {
         case .autofill: reader.editor?.openAutofill()
         case .redact: reader.editor?.openInspector(.redact)
         case .markup: reader.editor?.openInspector(.markup)
-        case .organize: reader.organize(beside: current?.available.first { $0 !== reader })
+        case .organize: reader.organize(beside: available.first { $0 !== reader })
         case .ask: reader.ask()
-        case .compare: current?.split?()
-        case .separate: current?.separate?()
+        case .compare: split?()
+        case .separate: separate?()
         case .find: reader.showSearch()
         case .nextHit: reader.step(1)
         case .previousHit: reader.step(-1)
         case .pages: reader.togglePages()
         case .scan: reader.toggleScan()
+        case .continuous: reader.mode = .singlePageContinuous
+        case .single: reader.mode = .singlePage
+        case .facing: reader.mode = .twoUp
+        case .facingContinuous: reader.mode = .twoUpContinuous
         case .larger: reader.view.zoomIn(nil)
         case .smaller: reader.view.zoomOut(nil)
         case .actual:

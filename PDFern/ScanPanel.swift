@@ -136,12 +136,13 @@ private struct LayoutPanel: View {
                 HStack {
                     Text("\(blanks.count) text fields").font(.headline)
                     Spacer()
-                    Button("Add Field", action: editor.addField).help("Choose Add Field, then click the page")
+                    Button("Add Field", action: editor.addField)
+                        .help("Click the page or position a new field with the arrow keys")
                 }
                 if editor.addingField {
-                    Text("Click on the page to position a field.")
+                    Text("Click the page or move the box with arrow keys. Return adds the field. Esc cancels.")
                 } else if !blanks.isEmpty {
-                    Text("Drag a field to move it or drag its right edge to resize.").foregroundStyle(
+                    Text("Drag the left edge to move a field or the right edge to resize.").foregroundStyle(
                         .secondary)
                 }
                 if blanks.isEmpty {
@@ -208,6 +209,7 @@ private struct LayoutPanel: View {
                     in: RoundedRectangle(cornerRadius: 6)
                 ).contentShape(Rectangle())
             }.buttonStyle(.plain)
+                .accessibilityAddTraits(editor.chosen == field.id ? .isSelected : [])
             if editor.chosen == field.id {
                 DisclosureGroup("Adjust Field") {
                     adjustments(field, at: offset)

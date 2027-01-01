@@ -1072,7 +1072,7 @@ final class ProfileTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader, choose: {}))
+        window.contentView = NSHostingView(rootView: ReaderScreen(reader: reader))
         window.orderFront(nil)
         defer {
             window.close()
@@ -1781,7 +1781,14 @@ final class ProfileTests: XCTestCase {
         XCTAssertFalse(reader.view.blocksPrinting)
         try editor.propose(profile: maya, referenceIDs: [])
         XCTAssertTrue(reader.view.blocksPrinting && name.shouldPrint)
+        let page = try XCTUnwrap(name.page)
+        func hasSuggestionLine(_ page: PDFPage) -> Bool {
+            page.annotations.contains { $0.type == "Line" && $0.border?.style == .dashed && !$0.shouldPrint }
+        }
+        XCTAssertTrue(hasSuggestionLine(page))
+        XCTAssertTrue(reader.view.printBlockReason?.contains("Review") == true)
         editor.inspector = .redact
+        XCTAssertFalse(hasSuggestionLine(page))
         XCTAssertFalse(reader.view.blocksPrinting)
         editor.inspector = .review
         XCTAssertTrue(reader.view.blocksPrinting)
@@ -1805,9 +1812,11 @@ final class ProfileTests: XCTestCase {
         let scanPage = try XCTUnwrap(scanReader.document.page(at: 0))
         XCTAssertEqual(scanPage.annotations.first { $0.userName == "PDFern" && $0.contents == "Maya Lin" }?.shouldPrint, false)
         XCTAssertTrue(scanReader.view.blocksPrinting)
+        XCTAssertTrue(hasSuggestionLine(scanPage))
         let item = try XCTUnwrap(scanEditor.review?.items.first { $0.previewValue == "Maya Lin" })
         try scanEditor.resolve(item.id, .source(try XCTUnwrap(item.candidates.first?.id)))
         XCTAssertEqual(scanPage.annotations.first { $0.userName == "PDFern" && $0.contents == "Maya Lin" }?.shouldPrint, true)
         XCTAssertFalse(scanReader.view.blocksPrinting)
+        XCTAssertFalse(hasSuggestionLine(scanPage))
     }
 }

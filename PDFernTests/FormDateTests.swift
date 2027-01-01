@@ -144,9 +144,12 @@ final class FormDateTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        let workspace = ReadingWindow(reader)
+        window.toolbarStyle = .expanded
+        window.toolbar = ReaderToolbar(workspace: workspace, autosave: false)
         let host = NSHostingView(
             rootView: DropZone(open: { _ in }) {
-                ReaderScreen(reader: reader, choose: {}, workspace: ReadingWindow(reader))
+                ReaderScreen(reader: reader, workspace: workspace)
                     .background(Color(nsColor: .windowBackgroundColor))
             })
         window.contentView = host
@@ -157,9 +160,12 @@ final class FormDateTests: XCTestCase {
             for width: CGFloat in [1040, 660] {
                 window.setContentSize(NSSize(width: width, height: 720))
                 try await Task.sleep(for: .milliseconds(150))
+                // The native toolbar lives in the window frame, above the SwiftUI content.
+                var frame: NSView = host
+                while let parent = frame.superview { frame = parent }
                 let toolbar = CGRect(
-                    x: 0, y: host.isFlipped ? 0 : host.bounds.height - 90, width: width, height: 90)
-                let labels = try await visibleText(in: host, rect: toolbar)
+                    x: 0, y: frame.isFlipped ? 0 : frame.bounds.height - 140, width: width, height: 140)
+                let labels = try await visibleText(in: frame, rect: toolbar)
                 let context = "Buttons at \(width) in \(appearance.rawValue) · \(labels)"
                 XCTAssertTrue(labels.contains("Autofill"), context)
                 XCTAssertTrue(labels.contains("Review"), context)
