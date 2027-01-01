@@ -7,13 +7,21 @@ struct MarkupPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Picker("Tool", selection: $editor.markTool) {
-                    ForEach(PageMark.Tool.allCases, id: \.self) { Text($0.title).tag($0) }
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow {
+                        Text("Tool").accessibilityHidden(true)
+                        Picker("Tool", selection: $editor.markTool) {
+                            ForEach(PageMark.Tool.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.labelsHidden()
+                    }
+                    GridRow {
+                        Text("Color").accessibilityHidden(true)
+                        Picker("Color", selection: $editor.markInk) {
+                            ForEach(PageMark.Ink.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        }.labelsHidden()
+                    }
                 }.onChange(of: editor.markTool) {
                     if editor.markTool != .select || editor.placingMarkup { editor.clearDrawing() }
-                }
-                Picker("Color", selection: $editor.markInk) {
-                    ForEach(PageMark.Ink.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                 }
                 if editor.markTool.usesSelection {
                     Text("Select text on the page, then apply the mark.")

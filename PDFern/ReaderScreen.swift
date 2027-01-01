@@ -38,7 +38,10 @@ struct ReaderScreen: View {
                     if let panel = reader.panel, panel != .ask, reader.editor?.inspector == nil {
                         ReaderPanel(reader: reader, compact: compact, leading: true) {
                             if panel == .pages {
-                                Thumbnails(view: reader.view).frame(width: 174)
+                                VStack(spacing: 0) {
+                                    PanelHeader(title: "Pages") { reader.togglePages() }
+                                    Thumbnails(view: reader.view)
+                                }.frame(width: 174)
                             } else if panel == .scan, let scans = reader.scans {
                                 ScanPanel(reader: reader, scans: scans).frame(width: 292)
                             } else {
@@ -55,7 +58,7 @@ struct ReaderScreen: View {
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(-1)
                     if reader.panel == .ask {
                         ReaderPanel(reader: reader, compact: compact, leading: false) {
-                            AskPanel(reader: reader).id(ObjectIdentifier(reader)).frame(width: 320)
+                            AskPanel(reader: reader).id(ObjectIdentifier(reader))
                         }
                     } else if let editor = reader.editor, editor.inspector != nil {
                         ReaderPanel(reader: reader, compact: compact, leading: false) {
@@ -63,7 +66,6 @@ struct ReaderScreen: View {
                                 editor: editor, saveAs: { reader.saveAs() }, editFields: reader.adjustFields
                             )
                             .id(ObjectIdentifier(editor))
-                            .frame(width: 310)
                         }.id(editor.inspector)
                     }
                 }
@@ -112,30 +114,68 @@ private struct ReaderPanel<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if !leading { edge }
+            if !leading { Divider() }
             content()
+                .environment(\.compactPanelReader, compact ? reader : nil)
+                .frame(width: leading ? nil : 320)
                 .frame(width: collapsed ? 0 : nil)
                 .clipped().allowsHitTesting(!collapsed).disabled(collapsed).accessibilityHidden(collapsed)
-            if leading { edge }
+            if collapsed {
+                Button {
+                    reader.panelCollapsed = false
+                } label: {
+                    Image(systemName: leading ? "chevron.right" : "chevron.left")
+                        .frame(width: 24, height: 40).contentShape(Rectangle())
+                }.buttonStyle(.borderless).accessibilityLabel("Expand panel").help("Expand panel")
+            }
+            if leading { Divider() }
         }
         .onChange(of: compact) { if !compact { reader.panelCollapsed = false } }
     }
+}
 
-    @ViewBuilder private var edge: some View {
-        if compact {
-            Button {
-                reader.panelCollapsed.toggle()
-                if collapsed { reader.view.window?.makeFirstResponder(reader.view) }
-            } label: {
-                Image(systemName: leading == collapsed ? "chevron.right" : "chevron.left")
-                    .frame(width: 24, height: 40).contentShape(Rectangle())
-            }.buttonStyle(.borderless)
-                .accessibilityLabel(collapsed ? "Expand panel" : "Collapse panel")
-                .help(collapsed ? "Expand panel" : "Collapse panel")
-                .frame(maxHeight: .infinity).background(.quaternary)
-        } else {
-            Divider()
-        }
+private extension EnvironmentValues {
+    @Entry var compactPanelReader: Reader?
+}
+
+struct PanelHeader: View {
+    let title: String
+    let close: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            PanelButtons(title: title, close: close)
+        }.padding(.horizontal, 14).frame(height: 46)
+        Divider()
+    }
+}
+
+private struct PanelButtons: View {
+    let title: String
+    let close: () -> Void
+    @Environment(\.compactPanelReader) private var reader
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if let reader {
+                let leading = reader.panel != nil && reader.panel != .ask
+                Button {
+                    reader.panelCollapsed = true
+                    reader.view.window?.makeFirstResponder(reader.view)
+                } label: {
+                    Image(systemName: leading ? "chevron.left" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 26).contentShape(Rectangle())
+                }.accessibilityLabel("Collapse " + title).help("Collapse " + title)
+            }
+            Button(action: close) {
+                Image(systemName: "xmark.circle.fill")
+                    .frame(width: 24, height: 26).contentShape(Rectangle())
+            }.accessibilityLabel("Close " + title).help("Close " + title)
+        }.buttonStyle(.borderless)
     }
 }
 
@@ -173,8 +213,8 @@ private struct SearchPanel: View {
                         await Task.yield()
                         if !Task.isCancelled { focused = true }
                     }
-                Button("Done", action: dismiss).buttonStyle(.borderless)
-            }.padding(12)
+                PanelButtons(title: "Find", close: dismiss)
+            }.padding(.horizontal, 14).frame(height: 46)
             if !reader.searchText.isEmpty {
                 HStack {
                     if reader.searching {
@@ -208,8 +248,11 @@ private struct SearchPanel: View {
                 Text("This PDF restricts copying. Search previews are hidden.").font(.callout).padding()
             }
             if reader.hits.isEmpty {
-                Text(reader.scans == nil ? "Search embedded text." : "Search embedded and recognized text.")
-                    .foregroundStyle(.secondary).font(.callout).padding()
+                if reader.searchText.isEmpty {
+                    Text(reader.scans == nil ? "Search embedded text." : "Search embedded and recognized text.")
+                        .foregroundStyle(.secondary).font(.callout).padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Spacer()
             } else {
                 ScrollViewReader { proxy in

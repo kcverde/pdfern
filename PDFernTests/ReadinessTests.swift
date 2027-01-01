@@ -170,6 +170,11 @@ extension ReadinessTests {
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertFalse(reader.panelCollapsed)
         XCTAssertEqual(editor.autofillSetup.oneOffNote, "Only this session")
+        let inspectorWidth = reader.view.frame.width
+        reader.ask()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(reader.panel, .ask)
+        XCTAssertEqual(reader.view.frame.width, inspectorWidth, accuracy: 1)
         reader.showSearch()
         reader.panelCollapsed = true
         reader.showSearch()

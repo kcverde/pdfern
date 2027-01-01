@@ -24,15 +24,13 @@ struct AskPanel: View {
     @Bindable private var cloud = CloudAccess.shared
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("Ask PDF").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Done") { reader.panel = nil }
-            }
+        VStack(spacing: 0) {
+            PanelHeader(title: "Ask PDF") { reader.panel = nil }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(reader.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                    Label(reader.url.lastPathComponent, systemImage: "doc")
+                        .lineLimit(1).truncationMode(.middle).font(.callout).foregroundStyle(.secondary)
+                        .help(reader.url.lastPathComponent)
                     Toggle("Allow cloud requests in this app", isOn: $cloud.enabled)
                         .toggleStyle(.switch).controlSize(.small)
                     Picker("Provider", selection: $provider) {
@@ -59,6 +57,7 @@ struct AskPanel: View {
                             "On-device model works best for summarizing, translating and extracting facts. For calculations, unit conversions or complex reasoning, enable a cloud provider."
                         ).font(.caption).foregroundStyle(.secondary)
                     }
+                    Divider()
                     Picker("Source", selection: $useSelection) {
                         Text("Pages").tag(false)
                         Text("Selection").tag(true)
@@ -109,9 +108,9 @@ struct AskPanel: View {
                             }.buttonStyle(.plain)
                         }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }
-        }.padding(14)
+        }
             .onAppear {
                 range = String(reader.pageNumber)
                 useSelection = reader.view.currentSelection != nil

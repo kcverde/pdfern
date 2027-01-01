@@ -4,9 +4,9 @@
 
 ## Reading and editing
 
-Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Choose **File → Show Recents** (⌘R) to reopen a recent document. Page navigation appears for documents with more than one page. Choose a zoom level from the percentage menu or change the page layout in **View → Page Layout**.
+Open a local PDF from Finder, drop it on a PDFern window or press ⌘O. Browse thumbnails with ⌘1, jump to a page, change the page layout, select text and search with ⌘F. Use ⌘G and ⇧⌘G to cycle through matches. Choose **File → Show Recents** (⌘R) to reopen a recent document. In a multipage PDF, click the page count, type a page number and press Return to jump there. Choose a zoom level from the percentage menu or change the page layout in **View → Page Layout**.
 
-Choose **View → Customize Toolbar…** to add, remove or rearrange tools. In a narrow window, use the chevron on the panel edge to collapse it and see more of the document. Expand it again to pick up where you left off.
+Choose **View → Customize Toolbar…** to add, remove or rearrange tools. In a narrow window, use the chevron in the panel header to collapse the panel and see more of the document. Click the chevron at the window edge to pick up where you left off.
 
 Click a supported field or choose **Fill**, then type directly on the page. **Add Text** places text on a static page or scan. Press ⌘2 to inspect recognized text, adjust inferred fields or reuse a blank template. Recognition uses Apple Vision on this Mac. Autofill uses Apple Intelligence on supported Macs, checks suggestions against your selected sources and shows the evidence for review. The [interactive prototype](../Reference/PDFern.html) illustrates the future form workflow with fictional data and simulated suggestions.
 

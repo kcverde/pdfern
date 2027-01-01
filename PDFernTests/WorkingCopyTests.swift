@@ -762,7 +762,7 @@ final class WorkingCopyTests: XCTestCase {
         window.toolbar = toolbar
         let host = NSHostingView(rootView: ReaderScreen(reader: reader, workspace: workspace))
         window.contentView = host
-        window.orderFront(nil)
+        window.makeKeyAndOrderFront(nil)
         defer {
             window.close()
             reader.close()
@@ -785,6 +785,36 @@ final class WorkingCopyTests: XCTestCase {
         XCTAssertEqual(reader.view.displayMode, .singlePage)
         XCTAssertTrue(workspace.validateCommand(single))
         XCTAssertEqual(single.state, .on)
+
+        let navigation = try XCTUnwrap(toolbar.items.first { $0.label == "Page Navigation" }?.view)
+        let size = navigation.bounds.size
+        XCTAssertGreaterThanOrEqual(size.height, 28)
+        func click(_ x: CGFloat) async throws {
+            let point = navigation.convert(CGPoint(x: x, y: size.height / 2), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                NSApp.postEvent(event, atStart: false)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        // Click the inset arrows and then the middle of the count, not just the current digit.
+        try await click(size.width - 14)
+        XCTAssertEqual(reader.pageNumber, 2)
+        XCTAssertEqual(navigation.bounds.size, size)
+        try await click(14)
+        XCTAssertEqual(reader.pageNumber, 1)
+        try await click(size.width / 2)
+        let input = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertEqual(input.selectedRange(), NSRange(location: 0, length: 1))
+        input.insertText("2", replacementRange: input.selectedRange())
+        let enter = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        window.sendEvent(enter)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(reader.pageNumber, 2)
 
         // Commands, including the overflow menu, must follow the active pane.
         let otherURL = try sample("Scan")

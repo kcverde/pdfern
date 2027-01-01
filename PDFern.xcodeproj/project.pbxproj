@@ -487,14 +487,14 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CODE_SIGN_ENTITLEMENTS = PDFern/PDFern.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				HEADER_SEARCH_PATHS = "\"$(SRCROOT)/.build/toolchain/qpdf-12.4.3/include\"";
 				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/Development.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.7.10;
+				MARKETING_VERSION = 0.7.11;
 				OTHER_LDFLAGS = "\"$(SRCROOT)/.build/toolchain/libqpdf.a\" \"$(SRCROOT)/.build/toolchain/libjpeg.a\" -lz -lc++";
 				PRODUCT_BUNDLE_IDENTIFIER = com.kverde.PDFern;
 				SDKROOT = macosx;
@@ -510,14 +510,14 @@
 				CODE_SIGN_ENTITLEMENTS = PDFern/PDFern.entitlements;
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				HEADER_SEARCH_PATHS = "\"$(SRCROOT)/.build/toolchain/qpdf-12.4.3/include\"";
 				INFOPLIST_FILE = PDFern/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.7.10;
+				MARKETING_VERSION = 0.7.11;
 				OTHER_LDFLAGS = "\"$(SRCROOT)/.build/toolchain/libqpdf.a\" \"$(SRCROOT)/.build/toolchain/libjpeg.a\" -lz -lc++";
 				PRODUCT_BUNDLE_IDENTIFIER = com.kverde.PDFern;
 				SDKROOT = macosx;

@@ -51,13 +51,16 @@ struct AutofillGuide: View {
 }
 
 extension Editor {
-    var editingLabel: String {
+    var editingLabel: String { fieldLabel(includePage: true) }
+    var shortEditingLabel: String { fieldLabel(includePage: false) }
+
+    private func fieldLabel(includePage: Bool) -> String {
         let label: String
         switch target {
         case .field(let name):
             guard let field = editingField else { return name }
             let title = review?.items.first(where: { $0.id == name })?.label ?? field.hint ?? name
-            label = "\(title), page \(field.page + 1)" + (field.required ? ", required" : "")
+            label = title + (includePage ? ", page \(field.page + 1)" : "") + (field.required ? ", required" : "")
         case .text(let id):
             label = review?.items.first(where: { $0.overlay == id })?.label
                 ?? "Text on page \(currentPageIndex+1)"

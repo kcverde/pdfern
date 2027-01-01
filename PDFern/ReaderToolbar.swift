@@ -209,32 +209,62 @@ private struct PageNavigation: View {
 
     var body: some View {
         let reader = workspace.active
-        if reader.document.pageCount > 1 {
-            HStack(spacing: 4) {
-                Button("Previous Page", systemImage: "chevron.up") { workspace.run(.previous) }
-                    .disabled(!reader.hasPrevious).help("Previous Page")
+        let count = reader.document.pageCount
+        if count > 1 {
+            // The whole count is an editable target. Reserve room for the last page so the arrows stay put.
+            let digits = String(count).count
+            HStack(spacing: 0) {
+                step("Previous Page", "chevron.left", enabled: reader.hasPrevious) { workspace.run(.previous) }
                 TextField("Page", text: $number)
-                    .multilineTextAlignment(.center).frame(width: 48)
-                    .focused($editing).accessibilityLabel("Page number")
+                    .textFieldStyle(.plain).multilineTextAlignment(.center)
+                    .foregroundStyle(editing ? Color(nsColor: .labelColor) : .clear)
+                    .frame(width: max(50, CGFloat(digits) * 17 + 28), height: 22)
+                    .overlay {
+                        if editing {
+                            RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor, lineWidth: 1.5)
+                                .allowsHitTesting(false)
+                        } else {
+                            Text(verbatim: "\(reader.pageNumber) of \(count)")
+                                .foregroundStyle(Color(nsColor: .labelColor))
+                                .accessibilityHidden(true).allowsHitTesting(false)
+                        }
+                    }
+                    .font(.body.monospacedDigit())
+                    .focused($editing).accessibilityLabel("Page number, \(count) pages")
+                    .help("Go to Page")
                     .onExitCommand { finish(reader) }
                     .onSubmit {
                         if let target = Int(number.trimmingCharacters(in: .whitespaces)) { reader.go(to: target) }
                         finish(reader)
                     }
-                Text("of \(reader.document.pageCount)").foregroundStyle(.secondary).monospacedDigit()
-                Button("Next Page", systemImage: "chevron.down") { workspace.run(.next) }
-                    .disabled(!reader.hasNext).help("Next Page")
-            }.buttonStyle(.borderless).labelStyle(.iconOnly).fixedSize()
+                step("Next Page", "chevron.right", enabled: reader.hasNext) { workspace.run(.next) }
+            }.fixedSize()
                 .onChange(of: ObjectIdentifier(reader), initial: true) {
                     editing = false
                     number = String(reader.pageNumber)
                 }
                 .onChange(of: reader.pageNumber) { number = String(reader.pageNumber) }
-                .onChange(of: editing) { if !editing { number = String(reader.pageNumber) } }
+                .onChange(of: editing) {
+                    if editing {
+                        // A click anywhere in “2 of 12” should let the user type a replacement immediately.
+                        if let field = reader.view.window?.firstResponder as? NSTextView, field.isFieldEditor {
+                            field.selectAll(nil)
+                        }
+                    } else {
+                        number = String(reader.pageNumber)
+                    }
+                }
         } else {
             // AppKit measures even the hidden item when it builds the toolbar.
             Color.clear.frame(width: 1, height: 1)
         }
+    }
+
+    private func step(_ name: String, _ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
+                .frame(width: 28, height: 28).contentShape(Rectangle())
+        }.buttonStyle(.borderless).disabled(!enabled).accessibilityLabel(name).help(name)
     }
 
     private func finish(_ reader: Reader) {

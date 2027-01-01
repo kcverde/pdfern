@@ -8,14 +8,7 @@ struct AssistantPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(title).font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Close", systemImage: "xmark.circle.fill", action: editor.closeInspector)
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).accessibilityLabel("Close \(title)")
-                    .help("Close \(title) (Esc)")
-            }.padding(16)
-            Divider()
+            PanelHeader(title: title, close: editor.closeInspector)
             switch editor.inspector {
             case .redact: RedactionPanel(editor: editor)
             case .markup: MarkupPanel(editor: editor)
@@ -36,9 +29,9 @@ struct AssistantPanel: View {
         case .redact: "Redact · Evaluation"
         case .markup: "Markup"
         case .setup: "Autofill"
-        case .review: "Review answers"
-        case .learn: "Profile updates"
-        case .sign: "Sign document"
+        case .review: "Review Answers"
+        case .learn: "Profile Updates"
+        case .sign: "Sign Document"
         case nil: ""
         }
     }
@@ -396,8 +389,9 @@ private struct ReviewPanel: View {
                                     Text("Resolved (\(resolved))").fontWeight(.medium)
                                 }
                             }
-                        }
-                    }.onChange(of: complete, initial: true) {
+                        }.padding(.horizontal, 14)
+                    }.padding(.horizontal, -14)
+                    .onChange(of: complete, initial: true) {
                         showResolved = complete
                         if compact && complete { proxy.scrollTo(review.profileID, anchor: .top) }
                     }.onChange(of: editor.reviewIsCurrent) {
@@ -565,20 +559,24 @@ private struct AnswerRow: View {
                         if let model = fact.model {
                             Label(model, systemImage: "sparkles").font(.caption)
                         }
-                        Text(fact.excerpt).textSelection(.enabled).font(.callout)
                         let fits = editor.fits(fact.value, item)
-                        if !fits {
-                            Label("Too long for this field — edit below to shorten", systemImage: "exclamationmark.triangle")
-                                .font(.callout).foregroundStyle(scheme.reviewWarning)
+                        let showActions = !fits || item.candidates.count > 1 || item.previewValue == nil || input != fact.value
+                        if !showActions || fact.excerpt != fact.value {
+                            Text(verbatim: fact.excerpt).textSelection(.enabled).font(.callout)
                         }
-                        if !fits || item.candidates.count > 1 || item.previewValue == nil || input != fact.value {
+                        if showActions {
+                            Text(verbatim: fact.value).fontWeight(.medium)
+                                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            if !fits {
+                                Label("Too long for this field — edit below to shorten", systemImage: "exclamationmark.triangle")
+                                    .font(.callout).foregroundStyle(scheme.reviewWarning)
+                            }
                             HStack {
                                 if fits {
-                                    Button(item.chosen == fact.id ? "Selected · \(fact.value)" : "Use \(fact.value)") {
+                                    let selected = item.chosen == fact.id
+                                    Button(selected ? "Selected" : "Use This Answer") {
                                         resolve(.source(fact.id))
-                                    }
-                                } else {
-                                    Text(verbatim: fact.value).textSelection(.enabled)
+                                    }.accessibilityLabel(selected ? "Selected · \(fact.value)" : "Use \(fact.value)")
                                 }
                                 Button("Edit") {
                                     editingSource = fact.id
@@ -612,7 +610,7 @@ private struct AnswerRow: View {
                 }
                 HStack {
                     Button("Confirm") { confirmInput() }.buttonStyle(.borderedProminent).disabled(!canConfirm)
-                    Button(item.required ? "Skip for draft" : "Leave blank") { resolve(.skip) }
+                    Button(item.required ? "Skip for Draft" : "Leave Blank") { resolve(.skip) }
                 }
             }
         }

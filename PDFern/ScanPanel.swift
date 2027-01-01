@@ -7,12 +7,14 @@ struct ScanPanel: View {
     private var index: Int { reader.pageNumber - 1 }
 
     var body: some View {
+        VStack(spacing: 0) {
+            PanelHeader(title: "Page \(index + 1)", close: dismiss)
+            tools.padding(14)
+        }
+    }
+
+    private var tools: some View {
         VStack(spacing: 10) {
-            HStack {
-                Text("Page \(index+1)").font(.headline)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(.borderless)
-            }
             if reader.returnToAutofill {
                 Button("Back to Autofill", systemImage: "chevron.backward", action: reader.backToAutofill)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -103,7 +105,7 @@ struct ScanPanel: View {
                 Button("Save Searchable PDF…") { reader.saveAs(.searchable) }
                     .disabled(editor.hasRedactions || !scans.ready || editor.exporting || editor.overflow)
             }
-        }.padding(12)
+        }
     }
     private func dismiss() {
         reader.editor?.leaveFieldTools()
